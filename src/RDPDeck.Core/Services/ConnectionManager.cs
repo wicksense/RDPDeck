@@ -44,7 +44,7 @@ public sealed class ConnectionManager
         var nextOrder = config.Connections.Count == 0 ? 0 : config.Connections.Max(c => c.SortOrder) + 1;
         var profile = new ConnectionProfile
         {
-            Id = Guid.NewGuid().ToString("N"),
+            Id = GenerateUniqueConnectionId(config),
             FriendlyName = string.IsNullOrWhiteSpace(friendlyName) ? parsed.Endpoint.Host : friendlyName.Trim(),
             OriginalEndpoint = parsed.Endpoint.OriginalEndpoint,
             Host = parsed.Endpoint.Host,
@@ -79,10 +79,10 @@ public sealed class ConnectionManager
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        var target = config.Connections.FirstOrDefault(c => string.Equals(c.Id, connectionId, StringComparison.Ordinal));
+        var target = FindUniqueConnectionById(config, connectionId, out var lookupError);
         if (target is null)
         {
-            return OperationResult.Fail("Connection not found.");
+            return OperationResult.Fail(lookupError ?? "Connection not found.");
         }
 
         var validation = ValidateProfileFields(usernameHint, options);
@@ -121,7 +121,7 @@ public sealed class ConnectionManager
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        var original = config.Connections.FirstOrDefault(c => string.Equals(c.Id, connectionId, StringComparison.Ordinal));
+        var original = FindUniqueConnectionById(config, connectionId, out _);
         if (original is null)
         {
             return null;
@@ -129,7 +129,7 @@ public sealed class ConnectionManager
 
         var nextOrder = config.Connections.Count == 0 ? 0 : config.Connections.Max(c => c.SortOrder) + 1;
         var duplicate = original.Clone();
-        duplicate.Id = Guid.NewGuid().ToString("N");
+        duplicate.Id = GenerateUniqueConnectionId(config);
         duplicate.FriendlyName = $"{original.DisplayTitle} (Copy)";
         // Duplicated connections become independent manual profiles so multiple profiles
         // for the same endpoint can coexist and be edited freely without registry deduplication.
@@ -148,12 +148,22 @@ public sealed class ConnectionManager
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        var conn = config.Connections.FirstOrDefault(c => string.Equals(c.Id, connectionId, StringComparison.Ordinal));
-        if (conn is null)
+        var conn = FindUniqueConnectionById(config, connectionId, out _);
+        return conn is not null && HideConnection(config, conn);
+    }
+
+    public static bool HideConnection(RdpDeckConfig config, ConnectionProfile targetProfile)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(targetProfile);
+
+        var index = FindExactProfileIndex(config, targetProfile);
+        if (index < 0)
         {
             return false;
         }
 
+        var conn = config.Connections[index];
         conn.IsHidden = true;
         if (conn.Source == ConnectionSource.Discovered && !string.IsNullOrWhiteSpace(conn.DiscoveredKey))
         {
@@ -170,7 +180,7 @@ public sealed class ConnectionManager
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        var conn = config.Connections.FirstOrDefault(c => string.Equals(c.Id, connectionId, StringComparison.Ordinal));
+        var conn = FindUniqueConnectionById(config, connectionId, out _);
         if (conn is null)
         {
             return false;
@@ -193,55 +203,87 @@ public sealed class ConnectionManager
     {
         ArgumentNullException.ThrowIfNull(config);
 
-        var conn = config.Connections.FirstOrDefault(c => string.Equals(c.Id, connectionId, StringComparison.Ordinal));
-        if (conn is null)
+        var conn = FindUniqueConnectionById(config, connectionId, out _);
+        return conn is not null && DeleteFromRdpDeck(config, conn, forceDiscoveryExclusion, utcNow);
+    }
+
+    public static bool DeleteFromRdpDeck(
+        RdpDeckConfig config,
+        ConnectionProfile targetProfile,
+        bool forceDiscoveryExclusion = false,
+        DateTimeOffset? utcNow = null)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(targetProfile);
+
+        var index = FindExactProfileIndex(config, targetProfile);
+        if (index < 0)
         {
             return false;
         }
 
-        // Remove ONLY the selected connection profile; never remove other manual profiles
+        var conn = config.Connections[index];
+
+        // Remove ONLY the exact selected connection profile instance; never remove other manual profiles
         // that happen to reference the same endpoint.
-        config.Connections.Remove(conn);
+        config.Connections.RemoveAt(index);
 
         if (conn.Source == ConnectionSource.Discovered || forceDiscoveryExclusion)
         {
+            var parsed = EndpointParser.TryParse(conn.OriginalEndpoint, conn.Port);
             var normalizedKey = conn.DiscoveredKey;
-            if (string.IsNullOrWhiteSpace(normalizedKey))
+            var effectiveEndpoint = parsed.IsValid && parsed.Endpoint is not null
+                ? parsed.Endpoint.EffectiveEndpoint
+                : conn.EffectiveEndpoint;
+
+            if (string.IsNullOrWhiteSpace(normalizedKey) && parsed.IsValid && parsed.Endpoint is not null)
             {
-                var parsed = EndpointParser.TryParse(conn.OriginalEndpoint, conn.Port);
-                if (parsed.IsValid && parsed.Endpoint is not null)
-                {
-                    normalizedKey = parsed.Endpoint.NormalizedKey;
-                }
+                normalizedKey = parsed.Endpoint.NormalizedKey;
             }
 
             if (!string.IsNullOrWhiteSpace(normalizedKey))
             {
-                config.HiddenDiscoveredKeys.RemoveAll(k => string.Equals(k, normalizedKey, StringComparison.Ordinal));
-
-                var existing = config.DeletedDiscoveredExclusions.FirstOrDefault(e =>
-                    string.Equals(e.NormalizedKey, normalizedKey, StringComparison.Ordinal));
-
-                if (existing is null)
-                {
-                    config.DeletedDiscoveredExclusions.Add(new DeletedDiscoveredExclusion
-                    {
-                        NormalizedKey = normalizedKey,
-                        OriginalEndpoint = conn.OriginalEndpoint,
-                        FriendlyName = conn.DisplayTitle,
-                        DeletedAtUtc = utcNow ?? DateTimeOffset.UtcNow
-                    });
-                }
-                else
-                {
-                    existing.OriginalEndpoint = conn.OriginalEndpoint;
-                    existing.FriendlyName = conn.DisplayTitle;
-                    existing.DeletedAtUtc = utcNow ?? DateTimeOffset.UtcNow;
-                }
+                AddOrUpdateDeletedExclusion(config, normalizedKey, effectiveEndpoint, conn.DisplayTitle, utcNow);
             }
         }
 
         return true;
+    }
+
+    public static void AddOrUpdateDeletedExclusion(
+        RdpDeckConfig config,
+        string normalizedKey,
+        string originalEndpoint,
+        string? friendlyName,
+        DateTimeOffset? utcNow = null)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        if (string.IsNullOrWhiteSpace(normalizedKey) || string.IsNullOrWhiteSpace(originalEndpoint))
+        {
+            return;
+        }
+
+        config.HiddenDiscoveredKeys.RemoveAll(k => string.Equals(k, normalizedKey, StringComparison.Ordinal));
+
+        var existing = config.DeletedDiscoveredExclusions.FirstOrDefault(e =>
+            string.Equals(e.NormalizedKey, normalizedKey, StringComparison.Ordinal));
+
+        if (existing is null)
+        {
+            config.DeletedDiscoveredExclusions.Add(new DeletedDiscoveredExclusion
+            {
+                NormalizedKey = normalizedKey,
+                OriginalEndpoint = originalEndpoint,
+                FriendlyName = friendlyName,
+                DeletedAtUtc = utcNow ?? DateTimeOffset.UtcNow
+            });
+        }
+        else
+        {
+            existing.OriginalEndpoint = originalEndpoint;
+            existing.FriendlyName = friendlyName;
+            existing.DeletedAtUtc = utcNow ?? DateTimeOffset.UtcNow;
+        }
     }
 
     public static bool RestoreDeletedExclusion(
@@ -283,7 +325,7 @@ public sealed class ConnectionManager
 
             restoredProfile = new ConnectionProfile
             {
-                Id = Guid.NewGuid().ToString("N"),
+                Id = GenerateUniqueConnectionId(config),
                 FriendlyName = string.IsNullOrWhiteSpace(exclusion.FriendlyName)
                     ? parsed.Endpoint.Host
                     : exclusion.FriendlyName,
@@ -395,7 +437,7 @@ public sealed class ConnectionManager
         var nextOrder = config.Groups.Count == 0 ? 0 : config.Groups.Max(g => g.SortOrder) + 1;
         created = new ConnectionGroup
         {
-            Id = Guid.NewGuid().ToString("N"),
+            Id = GenerateUniqueGroupId(config),
             Name = trimmed,
             SortOrder = nextOrder
         };
@@ -496,7 +538,7 @@ public sealed class ConnectionManager
 
         asset = new CustomIconAsset
         {
-            Id = Guid.NewGuid().ToString("N"),
+            Id = GenerateUniqueIconId(config),
             Name = safeName,
             ContentType = check.ContentType!,
             DataBase64 = Convert.ToBase64String(imageBytes)
@@ -543,6 +585,93 @@ public sealed class ConnectionManager
         }
 
         return OperationResult.Ok;
+    }
+
+    public static ConnectionProfile? FindUniqueConnectionById(
+        RdpDeckConfig config,
+        string connectionId,
+        out string? errorMessage)
+    {
+        errorMessage = null;
+        if (string.IsNullOrWhiteSpace(connectionId))
+        {
+            errorMessage = "Connection ID is empty.";
+            return null;
+        }
+
+        ConnectionProfile? found = null;
+        foreach (var conn in config.Connections)
+        {
+            if (string.Equals(conn.Id, connectionId, StringComparison.Ordinal))
+            {
+                if (found is not null)
+                {
+                    errorMessage = $"Ambiguous duplicate connection ID '{connectionId}'. Operation refused.";
+                    return null;
+                }
+
+                found = conn;
+            }
+        }
+
+        if (found is null)
+        {
+            errorMessage = "Connection not found.";
+        }
+
+        return found;
+    }
+
+    public static string GenerateUniqueConnectionId(RdpDeckConfig config)
+    {
+        var existing = new HashSet<string>(config.Connections.Select(c => c.Id), StringComparer.Ordinal);
+        string candidate;
+        do
+        {
+            candidate = Guid.NewGuid().ToString("N");
+        }
+        while (!existing.Add(candidate));
+
+        return candidate;
+    }
+
+    private static string GenerateUniqueGroupId(RdpDeckConfig config)
+    {
+        var existing = new HashSet<string>(config.Groups.Select(g => g.Id), StringComparer.Ordinal);
+        string candidate;
+        do
+        {
+            candidate = Guid.NewGuid().ToString("N");
+        }
+        while (!existing.Add(candidate));
+
+        return candidate;
+    }
+
+    private static string GenerateUniqueIconId(RdpDeckConfig config)
+    {
+        var existing = new HashSet<string>(config.CustomIcons.Select(i => i.Id), StringComparer.Ordinal);
+        string candidate;
+        do
+        {
+            candidate = Guid.NewGuid().ToString("N");
+        }
+        while (!existing.Add(candidate));
+
+        return candidate;
+    }
+
+    private static int FindExactProfileIndex(RdpDeckConfig config, ConnectionProfile targetProfile)
+    {
+        for (var i = 0; i < config.Connections.Count; i++)
+        {
+            if (ReferenceEquals(config.Connections[i], targetProfile))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     private static string? ValidateGroupId(RdpDeckConfig config, string? groupId)

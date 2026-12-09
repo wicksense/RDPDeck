@@ -3,6 +3,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using RDPDeck.Core.Icons;
 using RDPDeck.Core.Models;
+using RDPDeck.Core.Validation;
 
 namespace RDPDeck.Services;
 
@@ -66,11 +67,34 @@ public static class IconHelper
         try
         {
             var bytes = Convert.FromBase64String(base64);
+            var validation = EndpointParser.ValidateCustomIconBytesDetailed(bytes);
+            if (!validation.IsValid || validation.Width <= 0 || validation.Height <= 0)
+            {
+                return null;
+            }
+
+            // H-001: Bound BOTH decode dimensions (aspect-preserving, max 64x64) so extreme aspect
+            // ratios or compressed image payloads cannot expand into large decoded bitmaps.
+            const int maxDecodeDim = 64;
+            int decodeWidth;
+            int decodeHeight;
+            if (validation.Width >= validation.Height)
+            {
+                decodeWidth = Math.Min(validation.Width, maxDecodeDim);
+                decodeHeight = Math.Max(1, (int)Math.Round(validation.Height * (decodeWidth / (double)validation.Width)));
+            }
+            else
+            {
+                decodeHeight = Math.Min(validation.Height, maxDecodeDim);
+                decodeWidth = Math.Max(1, (int)Math.Round(validation.Width * (decodeHeight / (double)validation.Height)));
+            }
+
             using var stream = new MemoryStream(bytes);
             var bitmap = new BitmapImage();
             bitmap.BeginInit();
             bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.DecodePixelWidth = 64;
+            bitmap.DecodePixelWidth = decodeWidth;
+            bitmap.DecodePixelHeight = decodeHeight;
             bitmap.StreamSource = stream;
             bitmap.EndInit();
             bitmap.Freeze();

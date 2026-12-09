@@ -222,7 +222,7 @@ public sealed class RdcDiscoveryService
 
             var profile = new ConnectionProfile
             {
-                Id = Guid.NewGuid().ToString("N"),
+                Id = Services.ConnectionManager.GenerateUniqueConnectionId(config),
                 FriendlyName = discovered.Endpoint.Host,
                 OriginalEndpoint = discovered.Endpoint.OriginalEndpoint,
                 Host = discovered.Endpoint.Host,

@@ -21,12 +21,17 @@ public partial class App : Application
         var configStore = new ConfigStore();
         var registryReader = new WindowsRdcRegistryReader();
         var launcher = new WindowsMstscLauncher();
+        launcher.CleanupStaleLaunchFiles();
         var startupManager = new WindowsStartupManager();
 
         var mruStore = new WindowsRdcMruRegistryStore();
         var backupStore = new RdcHistoryBackupStore();
-        var historyManager = new RdcHistoryManager(mruStore, backupStore);
         var processInspector = new WindowsRdcProcessInspector();
+        var historyManager = new RdcHistoryManager(
+            mruStore,
+            backupStore,
+            processInspector: processInspector,
+            crossProcessLockFactory: () => mruStore.AcquireCrossProcessLock());
 
         var viewModel = new MainViewModel(
             configStore,

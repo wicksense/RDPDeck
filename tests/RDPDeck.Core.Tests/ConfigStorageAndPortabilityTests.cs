@@ -33,8 +33,8 @@ public sealed class ConfigStorageAndPortabilityTests : IDisposable
         config.Preferences.MinimizeAfterLaunch = true;
 
         ConnectionManager.CreateGroup(config, "Virtual Machines", out var group);
-        byte[] fakePng = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03];
-        ConnectionManager.AddCustomIcon(config, "LabBadge", fakePng, out var icon);
+        byte[] validPng = SecurityReviewRemediationTests.Valid1x1Png;
+        ConnectionManager.AddCustomIcon(config, "LabBadge", validPng, out var icon);
 
         ConnectionManager.AddManualConnection(
             config,
@@ -96,8 +96,8 @@ public sealed class ConfigStorageAndPortabilityTests : IDisposable
         source.Preferences.WindowLeft = 250;
         source.Preferences.LaunchAtSignIn = true;
         ConnectionManager.CreateGroup(source, "Work", out var workGroup);
-        byte[] fakePng = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0xAA, 0xBB];
-        ConnectionManager.AddCustomIcon(source, "WorkIcon", fakePng, out var customIcon);
+        byte[] validPng = SecurityReviewRemediationTests.Valid1x1Png;
+        ConnectionManager.AddCustomIcon(source, "WorkIcon", validPng, out var customIcon);
         ConnectionManager.AddManualConnection(
             source,
             "DevHost.example.internal",

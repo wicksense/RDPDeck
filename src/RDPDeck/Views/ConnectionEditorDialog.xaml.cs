@@ -114,8 +114,8 @@ public partial class ConnectionEditorDialog : Window
         IconListBox.SelectedItem = selectedIcon;
 
         var opts = _existingProfile.RdpOptions;
-        FullScreenCheckBox.IsChecked = opts.FullScreen == true;
-        MultiMonCheckBox.IsChecked = opts.UseAllMonitors == true;
+        SelectTriStateCombo(DisplayModeCombo, opts.FullScreen);
+        SelectTriStateCombo(MultiMonCombo, opts.UseAllMonitors);
         AdminSessionCheckBox.IsChecked = opts.AdminSession == true;
         WidthBox.Text = opts.DesktopWidth?.ToString() ?? string.Empty;
         HeightBox.Text = opts.DesktopHeight?.ToString() ?? string.Empty;
@@ -146,23 +146,121 @@ public partial class ConnectionEditorDialog : Window
         }
 
         UpdateResolutionEnabledState();
+        UpdateAssociatedRdpFileNotice();
     }
 
     private void OnEndpointChanged(object sender, TextChangedEventArgs e)
     {
         ValidationErrorText.Visibility = Visibility.Collapsed;
+        UpdateAssociatedRdpFileNotice();
     }
 
-    private void OnDisplayModeChanged(object sender, RoutedEventArgs e)
+    private void OnDisplayModeSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         UpdateResolutionEnabledState();
     }
 
+    private void OnRdpFilePathChanged(object sender, TextChangedEventArgs e)
+    {
+        UpdateAssociatedRdpFileNotice();
+    }
+
     private void UpdateResolutionEnabledState()
     {
-        var isFullScreen = FullScreenCheckBox.IsChecked == true;
+        if (WidthBox is null || HeightBox is null)
+        {
+            return;
+        }
+
+        var isFullScreen = ReadTriStateCombo(DisplayModeCombo) == true;
         WidthBox.IsEnabled = !isFullScreen;
         HeightBox.IsEnabled = !isFullScreen;
+    }
+
+    private void UpdateAssociatedRdpFileNotice()
+    {
+        if (AssociatedRdpNoticeBanner is null || AssociatedRdpNoticeText is null || RdpFilePathBox is null)
+        {
+            return;
+        }
+
+        var path = RdpFilePathBox.Text.Trim();
+        if (string.IsNullOrEmpty(path))
+        {
+            AssociatedRdpNoticeBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        var parts = new List<string>
+        {
+            "Direct .rdp association passes this file directly to Microsoft Remote Desktop Connection (mstsc.exe) without sanitizing its settings. Its internal target address, redirection, and security directives will be applied by Windows RDC. Use 'Import .rdp...' instead to import only sanitized settings."
+        };
+
+        var check = EndpointParser.ValidateAssociatedRdpFilePath(path);
+        if (check.IsValid)
+        {
+            var inspection = _viewModel.InspectAssociatedRdpFile(path);
+            if (inspection.IsNetworkPath)
+            {
+                parts.Add("Network path: opening or inspecting this UNC file may cause Windows to access the network share.");
+            }
+
+            if (inspection.Exists && inspection.IsReadable)
+            {
+                if (!string.IsNullOrWhiteSpace(inspection.EffectiveAddress))
+                {
+                    parts.Add($"File destination (full address): {inspection.EffectiveAddress}");
+                }
+
+                if (inspection.SecurityOrRedirectionDirectives.Count > 0)
+                {
+                    parts.Add("Unsanitized directives inside file: " + string.Join(", ", inspection.SecurityOrRedirectionDirectives.Take(5)));
+                }
+            }
+            else if (!inspection.Exists)
+            {
+                parts.Add("Warning: the specified .rdp file does not currently exist on disk.");
+            }
+        }
+
+        AssociatedRdpNoticeText.Text = string.Join(Environment.NewLine, parts);
+        AssociatedRdpNoticeBanner.Visibility = Visibility.Visible;
+    }
+
+    private static void SelectTriStateCombo(ComboBox combo, bool? value)
+    {
+        var targetTag = value switch
+        {
+            true => "true",
+            false => "false",
+            _ => "default"
+        };
+
+        foreach (ComboBoxItem item in combo.Items)
+        {
+            if (string.Equals(item.Tag as string, targetTag, StringComparison.Ordinal))
+            {
+                combo.SelectedItem = item;
+                return;
+            }
+        }
+
+        combo.SelectedIndex = 0;
+    }
+
+    private static bool? ReadTriStateCombo(ComboBox combo)
+    {
+        if (combo.SelectedItem is ComboBoxItem { Tag: string tag })
+        {
+            return tag switch
+            {
+                "true" => true,
+                "false" => false,
+                _ => null
+            };
+        }
+
+        return null;
     }
 
     private void OnImportCustomIconClick(object sender, RoutedEventArgs e)
@@ -250,16 +348,30 @@ public partial class ConnectionEditorDialog : Window
             gatewayMethod = parsedMethod;
         }
 
+        var fullScreenChoice = ReadTriStateCombo(DisplayModeCombo);
+        var multiMonChoice = ReadTriStateCombo(MultiMonCombo);
+        var associatedPath = string.IsNullOrWhiteSpace(RdpFilePathBox.Text) ? null : RdpFilePathBox.Text.Trim();
+        string? associatedSha256 = null;
+        if (!string.IsNullOrEmpty(associatedPath))
+        {
+            var inspection = _viewModel.InspectAssociatedRdpFile(associatedPath);
+            if (inspection.Exists && inspection.IsReadable)
+            {
+                associatedSha256 = inspection.ContentSha256Hex;
+            }
+        }
+
         var options = new RdpConnectionOptions
         {
-            FullScreen = FullScreenCheckBox.IsChecked == true ? true : null,
-            UseAllMonitors = MultiMonCheckBox.IsChecked == true ? true : null,
+            FullScreen = fullScreenChoice,
+            UseAllMonitors = multiMonChoice,
             AdminSession = AdminSessionCheckBox.IsChecked == true ? true : null,
-            DesktopWidth = FullScreenCheckBox.IsChecked == true ? null : width,
-            DesktopHeight = FullScreenCheckBox.IsChecked == true ? null : height,
+            DesktopWidth = fullScreenChoice == true ? null : width,
+            DesktopHeight = fullScreenChoice == true ? null : height,
             GatewayHostname = string.IsNullOrWhiteSpace(gatewayHost) ? null : gatewayHost,
             GatewayUsageMethod = gatewayMethod,
-            AssociatedRdpFilePath = string.IsNullOrWhiteSpace(RdpFilePathBox.Text) ? null : RdpFilePathBox.Text.Trim(),
+            AssociatedRdpFilePath = associatedPath,
+            AssociatedRdpFileSha256 = associatedSha256,
             UnsupportedImportedSettings = _existingProfile is not null
                 ? [.. _existingProfile.RdpOptions.UnsupportedImportedSettings]
                 : []

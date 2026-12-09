@@ -29,7 +29,59 @@ public partial class MainWindow : Window
         DataContext = _viewModel;
 
         _viewModel.MinimizeRequested += OnMinimizeRequested;
+        _viewModel.ConfirmDirectAssociatedLaunch = ConfirmDirectAssociatedRdpLaunch;
         RestoreWindowBounds();
+    }
+
+    private bool ConfirmDirectAssociatedRdpLaunch(ConnectionProfile profile, Core.RdpFiles.AssociatedRdpFileInspection inspection)
+    {
+        var lines = new List<string>
+        {
+            $"This connection delegates directly to an external .rdp file without sanitization:",
+            $"File: {profile.RdpOptions.AssociatedRdpFilePath}"
+        };
+
+        if (!string.IsNullOrWhiteSpace(inspection.EffectiveAddress))
+        {
+            lines.Add($"File destination (full address): {inspection.EffectiveAddress}");
+        }
+        else if (!string.IsNullOrWhiteSpace(inspection.ErrorMessage))
+        {
+            lines.Add($"File inspection note: {inspection.ErrorMessage}");
+        }
+
+        var hashChanged = !string.IsNullOrWhiteSpace(profile.RdpOptions.AssociatedRdpFileSha256)
+            && !string.IsNullOrWhiteSpace(inspection.ContentSha256Hex)
+            && !string.Equals(profile.RdpOptions.AssociatedRdpFileSha256, inspection.ContentSha256Hex, StringComparison.OrdinalIgnoreCase);
+
+        if (hashChanged)
+        {
+            lines.Add("WARNING: This .rdp file has changed on disk since it was associated with this profile.");
+        }
+
+        if (inspection.IsNetworkPath)
+        {
+            lines.Add("Note: This file is located on a network share (UNC path).");
+        }
+
+        if (inspection.SecurityOrRedirectionDirectives.Count > 0)
+        {
+            lines.Add("Directives that Windows RDC will apply directly: " +
+                string.Join(", ", inspection.SecurityOrRedirectionDirectives.Take(6)));
+        }
+
+        lines.Add(string.Empty);
+        lines.Add("Launch Microsoft Remote Desktop Connection with this .rdp file?");
+
+        var answer = MessageBox.Show(
+            this,
+            string.Join(Environment.NewLine, lines),
+            "Confirm Direct .rdp File Launch",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning,
+            MessageBoxResult.No);
+
+        return answer == MessageBoxResult.Yes;
     }
 
     private void OnWindowSourceInitialized(object? sender, EventArgs e)
@@ -392,7 +444,7 @@ public partial class MainWindow : Window
     {
         if (GetTileFromMenuItem(sender) is { } tile)
         {
-            _viewModel.HideConnection(tile.Id);
+            _viewModel.HideConnection(tile.Profile);
         }
     }
 
@@ -404,8 +456,8 @@ public partial class MainWindow : Window
         }
 
         var message = tile.IsDiscovered
-            ? $"Delete '{tile.FriendlyName}' ({tile.OriginalEndpoint}) from RDPDeck?\n\nThis removes the profile from RDPDeck and prevents it from reappearing automatically on refresh. Windows Remote Desktop history and saved credentials will not be modified."
-            : $"Delete '{tile.FriendlyName}' ({tile.OriginalEndpoint}) from RDPDeck?\n\nWindows Remote Desktop history and saved credentials will not be modified.";
+            ? $"Delete '{tile.FriendlyName}' ({tile.EffectiveEndpoint}) from RDPDeck?\n\nThis removes the profile from RDPDeck and prevents it from reappearing automatically on refresh. Windows Remote Desktop history and saved credentials will not be modified."
+            : $"Delete '{tile.FriendlyName}' ({tile.EffectiveEndpoint}) from RDPDeck?\n\nWindows Remote Desktop history and saved credentials will not be modified.";
 
         var confirm = MessageBox.Show(
             this,
@@ -420,7 +472,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        _viewModel.DeleteConnectionFromRdpDeck(tile.Id);
+        _viewModel.DeleteConnectionFromRdpDeck(tile.Profile);
     }
 
     private void OnContextRemoveWindowsHistoryClick(object sender, RoutedEventArgs e)
@@ -430,20 +482,28 @@ public partial class MainWindow : Window
             return;
         }
 
+        // RDP-001/RDP-002: Bind confirmation and removal to the exact profile instance & authoritative effective endpoint
+        var (targetValid, confirmedTarget, targetError) = _viewModel.CreateConfirmedHistoryRemovalTarget(tile.Profile);
+        if (!targetValid || confirmedTarget is null)
+        {
+            _viewModel.ShowStatus(targetError ?? "Could not validate the selected connection.", StatusSeverity.Error);
+            return;
+        }
+
         // Re-check live registry immediately before displaying confirmation
         var matchingEntries = _viewModel.FindMatchingWindowsMruEntries(tile.Profile);
         if (matchingEntries.Count == 0)
         {
             _viewModel.ShowStatus(
-                $"No matching Windows RDC MRU entries exist for '{tile.OriginalEndpoint}'.",
+                $"No matching Windows RDC MRU entries exist for '{confirmedTarget.EffectiveEndpoint}'.",
                 StatusSeverity.Info);
             return;
         }
 
         var isMstscOpen = _viewModel.IsMstscCurrentlyRunning();
         var confirmDialog = new ConfirmRemoveRdcHistoryDialog(
-            tile.FriendlyName,
-            tile.OriginalEndpoint,
+            confirmedTarget.FriendlyName,
+            confirmedTarget.EffectiveEndpoint,
             matchingEntries,
             isMstscOpen,
             _themeManager)
@@ -456,8 +516,23 @@ public partial class MainWindow : Window
             return;
         }
 
-        var result = _viewModel.RemoveFromWindowsRdcHistory(tile.Id);
-        if (!result.Succeeded && result.Outcome != Core.History.RdcHistoryDeleteOutcome.NothingToDelete)
+        var result = _viewModel.RemoveFromWindowsRdcHistory(confirmedTarget);
+        if (result.Outcome == Core.History.RdcHistoryDeleteOutcome.RegistryRemovedLocalSaveFailed)
+        {
+            var retry = MessageBox.Show(
+                this,
+                $"{result.Message}\n\nWould you like to retry saving local configuration now?",
+                "Local Configuration Save Failed",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.Yes);
+
+            if (retry == MessageBoxResult.Yes)
+            {
+                _viewModel.RetrySaveConfig();
+            }
+        }
+        else if (!result.Succeeded && result.Outcome != Core.History.RdcHistoryDeleteOutcome.NothingToDelete)
         {
             var detail = string.IsNullOrWhiteSpace(result.ErrorDetail)
                 ? result.Message
@@ -467,7 +542,9 @@ public partial class MainWindow : Window
                 detail,
                 "Windows RDC History Removal",
                 MessageBoxButton.OK,
-                result.Outcome == Core.History.RdcHistoryDeleteOutcome.PartialFailure
+                result.Outcome is Core.History.RdcHistoryDeleteOutcome.PartialFailure
+                    or Core.History.RdcHistoryDeleteOutcome.RdcProcessRunning
+                    or Core.History.RdcHistoryDeleteOutcome.ConcurrencyConflict
                     ? MessageBoxImage.Warning
                     : MessageBoxImage.Error);
         }

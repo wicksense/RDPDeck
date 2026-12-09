@@ -26,7 +26,8 @@ public sealed class ConnectionTileViewModel : ObservableObject
     public string Id => Profile.Id;
     public string FriendlyName => Profile.DisplayTitle;
     public string EndpointDisplay => Profile.Host;
-    public string OriginalEndpoint => Profile.OriginalEndpoint;
+    public string OriginalEndpoint => Profile.EffectiveEndpoint;
+    public string EffectiveEndpoint => Profile.EffectiveEndpoint;
     public bool HasNonDefaultPort => Profile.HasNonDefaultPort;
     public string PortBadgeText => HasNonDefaultPort ? $":{Profile.Port}" : string.Empty;
     public string? UsernameHint => Profile.UsernameHint;
@@ -56,11 +57,13 @@ public sealed class ConnectionTileViewModel : ObservableObject
             var opts = Profile.RdpOptions;
             var parts = new List<string>();
             if (opts.FullScreen == true) parts.Add("Full Screen");
+            else if (opts.FullScreen == false) parts.Add("Windowed");
             if (opts.UseAllMonitors == true) parts.Add("Multi-Monitor");
+            else if (opts.UseAllMonitors == false) parts.Add("Single Monitor");
             if (opts.HasCustomResolution && opts.FullScreen != true) parts.Add($"{opts.DesktopWidth}×{opts.DesktopHeight}");
             if (opts.AdminSession == true) parts.Add("Admin");
             if (opts.HasGateway) parts.Add("Gateway");
-            if (opts.HasAssociatedRdpFile) parts.Add(".rdp File");
+            if (opts.HasAssociatedRdpFile) parts.Add("Direct .rdp File");
             return string.Join(" · ", parts);
         }
     }

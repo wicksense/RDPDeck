@@ -40,6 +40,13 @@ internal static class SyntheticDemoData
         public IReadOnlyList<RdcMruRegistryValue> ReadMruValues() => _entries;
         public RdcMruRegistryValue? ReadSingleMruValue(string valueName) =>
             _entries.FirstOrDefault(e => string.Equals(e.ValueName, valueName, StringComparison.OrdinalIgnoreCase));
+        public RdcMruSlotProbeResult ProbeMruSlot(string valueName)
+        {
+            var found = ReadSingleMruValue(valueName);
+            return found is not null
+                ? new RdcMruSlotProbeResult(found.ValueName, RdcMruSlotState.SupportedValue, found, found.ValueKind.ToString())
+                : new RdcMruSlotProbeResult(valueName, RdcMruSlotState.Absent);
+        }
         public void DeleteMruValue(string valueName) { /* Never modifies real registry */ }
         public void WriteMruValue(string valueName, RdcMruValueKind valueKind, string value) { /* Never modifies real registry */ }
     }

@@ -1,9 +1,21 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using RDPDeck.Core.Models;
+using RDPDeck.Core.Storage;
 using RDPDeck.Core.Validation;
 
 namespace RDPDeck.Core.RdpFiles;
+
+public sealed record AssociatedRdpFileInspection(
+    bool Exists,
+    bool IsReadable,
+    bool IsNetworkPath,
+    string? EffectiveAddress,
+    string? NormalizedEndpointKey,
+    string? ContentSha256Hex,
+    IReadOnlyList<string> SecurityOrRedirectionDirectives,
+    string? ErrorMessage);
 
 public sealed record RdpImportResult(
     bool IsValid,
@@ -57,21 +69,85 @@ public sealed class RdpFileParser
             return RdpImportResult.Failure("File path cannot be empty.");
         }
 
-        if (!File.Exists(filePath))
+        // H-001: Single-handle bounded read (eliminates FileInfo.Length TOCTOU)
+        var read = BoundedFileReader.ReadAllBytes(filePath, MaxFileBytes);
+        if (read.FileNotFound)
         {
             return RdpImportResult.Failure("The specified .rdp file does not exist.");
         }
 
-        var info = new FileInfo(filePath);
-        if (info.Length > MaxFileBytes)
+        if (read.ExceededLimit)
         {
             return RdpImportResult.Failure($"RDP file exceeds the maximum supported size of {MaxFileBytes / 1024} KB.");
         }
 
-        var bytes = File.ReadAllBytes(filePath);
-        var content = DecodeRdpBytes(bytes);
+        if (!read.Success || read.Bytes is null)
+        {
+            return RdpImportResult.Failure(read.ErrorMessage ?? "Could not read the specified .rdp file.");
+        }
+
+        var content = DecodeRdpBytes(read.Bytes);
         var suggestedName = Path.GetFileNameWithoutExtension(filePath);
         return ParseContent(content, suggestedName);
+    }
+
+    /// <summary>
+    /// Inspects a user-associated .rdp file (RDP-008) to identify its effective full address,
+    /// compute its SHA-256 content digest for change detection, flag UNC network paths, and
+    /// highlight directives that native mstsc.exe will execute directly without sanitization.
+    /// </summary>
+    public AssociatedRdpFileInspection InspectAssociatedFile(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            return new AssociatedRdpFileInspection(false, false, false, null, null, null, [], "File path cannot be empty.");
+        }
+
+        var trimmed = filePath.Trim();
+        var isNetworkPath = trimmed.StartsWith(@"\\", StringComparison.Ordinal);
+
+        var read = BoundedFileReader.ReadAllBytes(trimmed, MaxFileBytes);
+        if (read.FileNotFound)
+        {
+            return new AssociatedRdpFileInspection(false, false, isNetworkPath, null, null, null, [], "Associated .rdp file does not exist.");
+        }
+
+        if (!read.Success || read.Bytes is null)
+        {
+            return new AssociatedRdpFileInspection(true, false, isNetworkPath, null, null, null, [], read.ErrorMessage ?? "Could not read associated .rdp file.");
+        }
+
+        var sha256 = Convert.ToHexString(SHA256.HashData(read.Bytes)).ToLowerInvariant();
+        var content = DecodeRdpBytes(read.Bytes);
+        var parsed = ParseContent(content, Path.GetFileNameWithoutExtension(trimmed));
+
+        var directives = new List<string>();
+        directives.AddRange(parsed.BlockedSecuritySettings);
+        directives.AddRange(parsed.StrippedCredentialSettings.Select(k => $"{k} (credential/binary field)"));
+
+        if (parsed.IsValid && parsed.Profile is not null)
+        {
+            var ep = EndpointParser.TryParse(parsed.Profile.OriginalEndpoint, parsed.Profile.Port);
+            return new AssociatedRdpFileInspection(
+                Exists: true,
+                IsReadable: true,
+                IsNetworkPath: isNetworkPath,
+                EffectiveAddress: ep.IsValid && ep.Endpoint is not null ? ep.Endpoint.EffectiveEndpoint : parsed.Profile.OriginalEndpoint,
+                NormalizedEndpointKey: ep.IsValid && ep.Endpoint is not null ? ep.Endpoint.NormalizedKey : null,
+                ContentSha256Hex: sha256,
+                SecurityOrRedirectionDirectives: directives,
+                ErrorMessage: null);
+        }
+
+        return new AssociatedRdpFileInspection(
+            Exists: true,
+            IsReadable: true,
+            IsNetworkPath: isNetworkPath,
+            EffectiveAddress: null,
+            NormalizedEndpointKey: null,
+            ContentSha256Hex: sha256,
+            SecurityOrRedirectionDirectives: directives,
+            ErrorMessage: parsed.ErrorMessage);
     }
 
     public RdpImportResult ParseContent(string content, string? suggestedFriendlyName = null)
@@ -283,16 +359,22 @@ public sealed class RdpFileParser
             return RdpImportResult.Failure("RDP file does not contain a valid 'full address' setting.");
         }
 
-        // Parse endpoint; only apply serverPort if fullAddress did not already embed a port
+        // Parse endpoint and reject contradictory embedded port vs server port (RDP-002)
         var initialParse = EndpointParser.TryParse(fullAddress);
         if (!initialParse.IsValid || initialParse.Endpoint is null)
         {
             return RdpImportResult.Failure($"RDP file contains an invalid target endpoint: {initialParse.ErrorMessage}");
         }
 
-        var finalParse = initialParse.Endpoint.Port.HasValue || !serverPort.HasValue
-            ? initialParse
-            : EndpointParser.TryParse(fullAddress, serverPort);
+        if (initialParse.Endpoint.Port.HasValue && serverPort.HasValue && initialParse.Endpoint.Port.Value != serverPort.Value)
+        {
+            return RdpImportResult.Failure(
+                $"RDP file specifies conflicting ports: 'full address' embeds port {initialParse.Endpoint.Port.Value} while 'server port' specifies {serverPort.Value}.");
+        }
+
+        var finalParse = serverPort.HasValue
+            ? EndpointParser.TryParse(fullAddress, serverPort)
+            : initialParse;
 
         if (!finalParse.IsValid || finalParse.Endpoint is null)
         {

@@ -117,8 +117,8 @@ public sealed class EndpointParserTests
     [Fact]
     public void ValidateCustomIconBytes_AcceptsPngAndRejectsInvalidOrOversized()
     {
-        byte[] validPngHeader = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00];
-        var ok = EndpointParser.ValidateCustomIconBytes(validPngHeader);
+        byte[] validPng = SecurityReviewRemediationTests.Valid1x1Png;
+        var ok = EndpointParser.ValidateCustomIconBytes(validPng);
         Assert.True(ok.IsValid);
         Assert.Equal("image/png", ok.ContentType);
 
@@ -127,7 +127,7 @@ public sealed class EndpointParserTests
         Assert.False(bad.IsValid);
 
         var oversized = new byte[EndpointParser.MaxCustomIconBytes + 1];
-        Array.Copy(validPngHeader, oversized, validPngHeader.Length);
+        Array.Copy(validPng, oversized, validPng.Length);
         var tooLarge = EndpointParser.ValidateCustomIconBytes(oversized);
         Assert.False(tooLarge.IsValid);
     }

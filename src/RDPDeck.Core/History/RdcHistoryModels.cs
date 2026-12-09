@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using RDPDeck.Core.Models;
 
 namespace RDPDeck.Core.History;
 
@@ -9,11 +10,42 @@ public enum RdcMruValueKind
     ExpandString
 }
 
+public enum RdcMruSlotState
+{
+    Absent,
+    SupportedValue,
+    UnsupportedValueKind,
+    BlankOrMalformedValue,
+    Unreadable
+}
+
 public sealed record RdcMruRegistryValue(
     string ValueName,
     RdcMruValueKind ValueKind,
     string RawValue,
     int MruIndex);
+
+public sealed record RdcMruSlotProbeResult(
+    string ValueName,
+    RdcMruSlotState State,
+    RdcMruRegistryValue? Value = null,
+    string? RawKindDescription = null,
+    string? Detail = null)
+{
+    public bool IsAbsent => State == RdcMruSlotState.Absent;
+    public bool IsOccupied => State != RdcMruSlotState.Absent;
+}
+
+/// <summary>
+/// Immutable binding created when the user confirms a Windows RDC history removal (RDP-001/RDP-002).
+/// Prevents post-confirmation resolution against an ambiguous ID or contradictory endpoint.
+/// </summary>
+public sealed record ConfirmedHistoryRemovalTarget(
+    ConnectionProfile Profile,
+    string ProfileId,
+    string FriendlyName,
+    string EffectiveEndpoint,
+    string NormalizedKey);
 
 public sealed class RdcHistoryBackupEntry
 {
@@ -25,13 +57,14 @@ public sealed class RdcHistoryBackupEntry
 public sealed class RdcHistoryBackupDocument
 {
     public const int CurrentSchemaVersion = 1;
+    public const string FixedDefaultKeyDisplayPath = @"HKEY_CURRENT_USER\Software\Microsoft\Terminal Server Client\Default";
 
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public string BackupId { get; set; } = Guid.NewGuid().ToString("N");
     public DateTimeOffset DeletedAtUtc { get; set; } = DateTimeOffset.UtcNow;
     public string TargetEndpoint { get; set; } = string.Empty;
     public string? FriendlyName { get; set; }
-    public string RegistryPath { get; set; } = @"HKEY_CURRENT_USER\Software\Microsoft\Terminal Server Client\Default";
+    public string RegistryPath { get; set; } = FixedDefaultKeyDisplayPath;
     public List<RdcHistoryBackupEntry> Entries { get; set; } = [];
 }
 
@@ -48,6 +81,9 @@ public enum RdcHistoryDeleteOutcome
     PermissionDenied,
     PartialFailure,
     VerificationFailed,
+    RdcProcessRunning,
+    ConcurrencyConflict,
+    RegistryRemovedLocalSaveFailed,
     Failed
 }
 
@@ -60,9 +96,12 @@ public sealed record RdcHistoryDeleteResult(
     string? BackupFilePath,
     bool VerificationPassed,
     string Message,
-    string? ErrorDetail = null)
+    string? ErrorDetail = null,
+    bool LocalConfigPersisted = true,
+    string? LocalPersistenceError = null,
+    bool PendingRecoveryRecorded = false)
 {
-    public bool Succeeded => Outcome == RdcHistoryDeleteOutcome.Succeeded;
+    public bool Succeeded => Outcome == RdcHistoryDeleteOutcome.Succeeded && LocalConfigPersisted;
 }
 
 public sealed record RdcHistoryRestoreConflict(
@@ -92,6 +131,7 @@ public interface IRdcMruRegistryStore
     string DefaultKeyDisplayPath { get; }
     IReadOnlyList<RdcMruRegistryValue> ReadMruValues();
     RdcMruRegistryValue? ReadSingleMruValue(string valueName);
+    RdcMruSlotProbeResult ProbeMruSlot(string valueName);
     void DeleteMruValue(string valueName);
     void WriteMruValue(string valueName, RdcMruValueKind valueKind, string value);
 }

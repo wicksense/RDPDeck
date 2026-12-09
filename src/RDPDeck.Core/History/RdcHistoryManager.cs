@@ -4,23 +4,30 @@ using RDPDeck.Core.Validation;
 namespace RDPDeck.Core.History;
 
 /// <summary>
-/// Orchestrates safe, backed-up, post-verified deletion and conflict-safe restoration
+/// Orchestrates serialized, backed-up, post-verified deletion and conflict-safe restoration
 /// of individual Windows RDC MRU values under HKCU\Software\Microsoft\Terminal Server Client\Default.
 /// </summary>
 public sealed class RdcHistoryManager
 {
     private readonly IRdcMruRegistryStore _registryStore;
     private readonly IRdcHistoryBackupStore _backupStore;
+    private readonly IRdcProcessInspector? _processInspector;
+    private readonly Func<IDisposable>? _crossProcessLockFactory;
     private readonly Func<DateTimeOffset> _clock;
+    private readonly object _inProcessLock = new();
 
     public RdcHistoryManager(
         IRdcMruRegistryStore registryStore,
         IRdcHistoryBackupStore backupStore,
-        Func<DateTimeOffset>? clock = null)
+        Func<DateTimeOffset>? clock = null,
+        IRdcProcessInspector? processInspector = null,
+        Func<IDisposable>? crossProcessLockFactory = null)
     {
         _registryStore = registryStore ?? throw new ArgumentNullException(nameof(registryStore));
         _backupStore = backupStore ?? throw new ArgumentNullException(nameof(backupStore));
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
+        _processInspector = processInspector;
+        _crossProcessLockFactory = crossProcessLockFactory;
     }
 
     public IReadOnlyList<RdcMruRegistryValue> FindMatchingEntries(string rawEndpoint, int? explicitPort = null)
@@ -60,7 +67,58 @@ public sealed class RdcHistoryManager
                 ErrorDetail: parsed.ErrorMessage);
         }
 
-        var target = parsed.Endpoint;
+        lock (_inProcessLock)
+        {
+            IDisposable? crossProcessLease = null;
+            try
+            {
+                crossProcessLease = _crossProcessLockFactory?.Invoke();
+            }
+            catch (TimeoutException ex)
+            {
+                return new RdcHistoryDeleteResult(
+                    Outcome: RdcHistoryDeleteOutcome.ConcurrencyConflict,
+                    DeletedEntries: [],
+                    FailedEntries: [],
+                    BackupFilePath: null,
+                    VerificationPassed: false,
+                    Message: "Another RDPDeck instance is currently modifying Windows RDC history.",
+                    ErrorDetail: ex.Message);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                return new RdcHistoryDeleteResult(
+                    Outcome: RdcHistoryDeleteOutcome.Failed,
+                    DeletedEntries: [],
+                    FailedEntries: [],
+                    BackupFilePath: null,
+                    VerificationPassed: false,
+                    Message: "Could not acquire synchronization lock for Windows RDC history modification.",
+                    ErrorDetail: ex.Message);
+            }
+
+            using (crossProcessLease)
+            {
+                return DeleteMatchingEntriesLocked(parsed.Endpoint, friendlyName);
+            }
+        }
+    }
+
+    private RdcHistoryDeleteResult DeleteMatchingEntriesLocked(ParsedEndpoint target, string? friendlyName)
+    {
+        // RDP-003: Refuse registry mutation whenever an active mstsc.exe process is detected.
+        // Never terminate existing Remote Desktop sessions or processes.
+        if (_processInspector?.IsMstscRunning() == true)
+        {
+            return new RdcHistoryDeleteResult(
+                Outcome: RdcHistoryDeleteOutcome.RdcProcessRunning,
+                DeletedEntries: [],
+                FailedEntries: [],
+                BackupFilePath: null,
+                VerificationPassed: false,
+                Message: "Refused to modify Windows RDC history while Remote Desktop Connection (mstsc.exe) is running.",
+                ErrorDetail: "Close all open Remote Desktop Connection windows and try again. RDPDeck never terminates active RDP sessions.");
+        }
 
         // 1. Live enumerate MRU values right before deletion (never rely on cached MRU indices)
         IReadOnlyList<RdcMruRegistryValue> liveEntries;
@@ -103,13 +161,25 @@ public sealed class RdcHistoryManager
                 Message: "No matching entries were found in Windows RDC MRU history.");
         }
 
-        // 2. Write local backup BEFORE modifying the Windows Registry; abort immediately if backup fails
+        if (matches.Count > RdcHistoryBackupValidator.MaxBackupEntries)
+        {
+            return new RdcHistoryDeleteResult(
+                Outcome: RdcHistoryDeleteOutcome.BackupFailed,
+                DeletedEntries: [],
+                FailedEntries: [],
+                BackupFilePath: null,
+                VerificationPassed: false,
+                Message: "Aborted Windows RDC history removal because matching entries exceed the restorable backup limit.",
+                ErrorDetail: $"Found {matches.Count} matching entries (maximum supported per backup: {RdcHistoryBackupValidator.MaxBackupEntries}).");
+        }
+
+        // 2. Write and round-trip verify local backup BEFORE modifying the Windows Registry
         var backupDoc = new RdcHistoryBackupDocument
         {
             SchemaVersion = RdcHistoryBackupDocument.CurrentSchemaVersion,
             BackupId = Guid.NewGuid().ToString("N"),
             DeletedAtUtc = _clock(),
-            TargetEndpoint = target.OriginalEndpoint,
+            TargetEndpoint = target.EffectiveEndpoint,
             FriendlyName = string.IsNullOrWhiteSpace(friendlyName) ? null : friendlyName.Trim(),
             RegistryPath = _registryStore.DefaultKeyDisplayPath,
             Entries = matches.Select(m => new RdcHistoryBackupEntry
@@ -133,11 +203,24 @@ public sealed class RdcHistoryManager
                 FailedEntries: [],
                 BackupFilePath: null,
                 VerificationPassed: false,
-                Message: "Aborted Windows RDC history removal because the local backup could not be created.",
+                Message: "Aborted Windows RDC history removal because a verified local backup could not be created.",
                 ErrorDetail: ex.Message);
         }
 
-        // 3. Re-read and validate each value immediately before deleting it
+        // Re-check mstsc.exe immediately before registry writes
+        if (_processInspector?.IsMstscRunning() == true)
+        {
+            return new RdcHistoryDeleteResult(
+                Outcome: RdcHistoryDeleteOutcome.RdcProcessRunning,
+                DeletedEntries: [],
+                FailedEntries: [],
+                BackupFilePath: backupPath,
+                VerificationPassed: false,
+                Message: "Aborted Windows RDC history removal because Remote Desktop Connection (mstsc.exe) started before deletion.",
+                ErrorDetail: "Close all Remote Desktop Connection windows and try again.");
+        }
+
+        // 3. Re-probe and validate each value immediately before deleting it
         var deleted = new List<RdcMruRegistryValue>();
         var failures = new List<RdcHistoryValueFailure>();
         var skippedChangedConcurrently = 0;
@@ -152,23 +235,29 @@ public sealed class RdcHistoryManager
 
             try
             {
-                var currentValue = _registryStore.ReadSingleMruValue(candidate.ValueName);
-                if (currentValue is null)
+                var probe = _registryStore.ProbeMruSlot(candidate.ValueName);
+                if (probe.State == RdcMruSlotState.Absent)
                 {
                     // Entry was already removed concurrently
                     continue;
                 }
 
-                // Re-validate value immediately prior to deletion to prevent deleting an unrelated
-                // value if mstsc.exe concurrently modified this MRU slot.
-                if (!RdcMruMatcher.IsExactEndpointMatch(target, currentValue.RawValue))
+                if (probe.State != RdcMruSlotState.SupportedValue || probe.Value is null)
+                {
+                    // Slot now holds an unsupported kind, blank string, or unreadable value — never delete it!
+                    skippedChangedConcurrently++;
+                    continue;
+                }
+
+                // Re-validate value immediately prior to deletion
+                if (!RdcMruMatcher.IsExactEndpointMatch(target, probe.Value.RawValue))
                 {
                     skippedChangedConcurrently++;
                     continue;
                 }
 
-                _registryStore.DeleteMruValue(currentValue.ValueName);
-                deleted.Add(currentValue);
+                _registryStore.DeleteMruValue(probe.Value.ValueName);
+                deleted.Add(probe.Value);
             }
             catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException)
             {
@@ -203,7 +292,9 @@ public sealed class RdcHistoryManager
                 : "Matching MRU entries were already removed concurrently.";
 
             return new RdcHistoryDeleteResult(
-                Outcome: RdcHistoryDeleteOutcome.NothingToDelete,
+                Outcome: skippedChangedConcurrently > 0
+                    ? RdcHistoryDeleteOutcome.ConcurrencyConflict
+                    : RdcHistoryDeleteOutcome.NothingToDelete,
                 DeletedEntries: deleted,
                 FailedEntries: failures,
                 BackupFilePath: backupPath,
@@ -284,6 +375,64 @@ public sealed class RdcHistoryManager
     {
         ArgumentNullException.ThrowIfNull(backup);
 
+        // RDP-007/H-003: Always validate backup structural integrity at restore boundary
+        var (backupValid, backupError) = RdcHistoryBackupValidator.Validate(backup);
+        if (!backupValid)
+        {
+            return new RdcHistoryRestoreResult(
+                0,
+                0,
+                [],
+                [backupError ?? "Backup document failed structural validation."],
+                "Cannot restore Windows RDC history: backup validation failed.");
+        }
+
+        lock (_inProcessLock)
+        {
+            IDisposable? crossProcessLease = null;
+            try
+            {
+                crossProcessLease = _crossProcessLockFactory?.Invoke();
+            }
+            catch (TimeoutException ex)
+            {
+                return new RdcHistoryRestoreResult(
+                    0,
+                    0,
+                    [],
+                    [$"Another RDPDeck instance is currently modifying Windows RDC history: {ex.Message}"],
+                    "Could not restore Windows RDC history because another RDPDeck operation is in progress.");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+            {
+                return new RdcHistoryRestoreResult(
+                    0,
+                    0,
+                    [],
+                    [$"Could not acquire history synchronization lock: {ex.Message}"],
+                    "Could not restore Windows RDC history.");
+            }
+
+            using (crossProcessLease)
+            {
+                return RestoreBackupLocked(backup);
+            }
+        }
+    }
+
+    private RdcHistoryRestoreResult RestoreBackupLocked(RdcHistoryBackupDocument backup)
+    {
+        // RDP-003: Refuse registry restoration while mstsc.exe is running
+        if (_processInspector?.IsMstscRunning() == true)
+        {
+            return new RdcHistoryRestoreResult(
+                0,
+                0,
+                [],
+                ["Remote Desktop Connection (mstsc.exe) is currently running. Close it before restoring Windows RDC history."],
+                "Refused to restore Windows RDC history while Remote Desktop Connection is open.");
+        }
+
         var restored = 0;
         var skippedIdentical = 0;
         var conflicts = new List<RdcHistoryRestoreConflict>();
@@ -291,12 +440,6 @@ public sealed class RdcHistoryManager
 
         foreach (var entry in backup.Entries)
         {
-            if (!RdcMruMatcher.TryParseMruValueName(entry.ValueName, out _))
-            {
-                errors.Add($"Skipped invalid registry value name '{entry.ValueName}'.");
-                continue;
-            }
-
             var parsed = EndpointParser.TryParse(entry.EndpointValue);
             if (!parsed.IsValid || parsed.Endpoint is null)
             {
@@ -306,28 +449,59 @@ public sealed class RdcHistoryManager
 
             try
             {
-                var existing = _registryStore.ReadSingleMruValue(entry.ValueName);
-                if (existing is not null)
-                {
-                    if (RdcMruMatcher.IsExactEndpointMatch(parsed.Endpoint, existing.RawValue))
-                    {
-                        skippedIdentical++;
-                        continue;
-                    }
+                // RDP-004: Explicitly distinguish absent vs supported vs unsupported-kind vs blank/unreadable
+                var probe = _registryStore.ProbeMruSlot(entry.ValueName);
 
-                    // Never overwrite unrelated existing MRU values!
-                    conflicts.Add(new RdcHistoryRestoreConflict(
-                        ValueName: entry.ValueName,
-                        BackupEndpointValue: entry.EndpointValue,
-                        ExistingEndpointValue: existing.RawValue));
-                    continue;
+                switch (probe.State)
+                {
+                    case RdcMruSlotState.SupportedValue when probe.Value is not null:
+                        if (RdcMruMatcher.IsExactEndpointMatch(parsed.Endpoint, probe.Value.RawValue))
+                        {
+                            skippedIdentical++;
+                            continue;
+                        }
+
+                        conflicts.Add(new RdcHistoryRestoreConflict(
+                            ValueName: entry.ValueName,
+                            BackupEndpointValue: entry.EndpointValue,
+                            ExistingEndpointValue: probe.Value.RawValue));
+                        continue;
+
+                    case RdcMruSlotState.UnsupportedValueKind:
+                        // Never overwrite an existing non-string registry value (DWORD, Binary, MultiString, etc.)!
+                        conflicts.Add(new RdcHistoryRestoreConflict(
+                            ValueName: entry.ValueName,
+                            BackupEndpointValue: entry.EndpointValue,
+                            ExistingEndpointValue: $"[Existing {probe.RawKindDescription ?? "unsupported"} registry value]"));
+                        continue;
+
+                    case RdcMruSlotState.BlankOrMalformedValue:
+                        // Never overwrite an existing empty, whitespace, or malformed registry value!
+                        conflicts.Add(new RdcHistoryRestoreConflict(
+                            ValueName: entry.ValueName,
+                            BackupEndpointValue: entry.EndpointValue,
+                            ExistingEndpointValue: probe.Detail ?? "[Existing blank or malformed registry value]"));
+                        continue;
+
+                    case RdcMruSlotState.Unreadable:
+                        errors.Add($"Could not safely inspect existing slot '{entry.ValueName}': {probe.Detail ?? "unreadable"}.");
+                        continue;
+
+                    case RdcMruSlotState.Absent:
+                        break;
+
+                    default:
+                        errors.Add($"Skipped slot '{entry.ValueName}' due to unexpected probe state.");
+                        continue;
                 }
 
                 _registryStore.WriteMruValue(entry.ValueName, entry.ValueKind, entry.EndpointValue);
 
                 // Verify value was written accurately
-                var verify = _registryStore.ReadSingleMruValue(entry.ValueName);
-                if (verify is null || !string.Equals(verify.RawValue, entry.EndpointValue, StringComparison.Ordinal))
+                var verify = _registryStore.ProbeMruSlot(entry.ValueName);
+                if (verify.State != RdcMruSlotState.SupportedValue
+                    || verify.Value is null
+                    || !string.Equals(verify.Value.RawValue, entry.EndpointValue, StringComparison.Ordinal))
                 {
                     errors.Add($"Could not verify restored value '{entry.ValueName}'.");
                 }

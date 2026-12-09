@@ -187,27 +187,47 @@
                               FontWeight="SemiBold"
                               Foreground="{DynamicResource TextPrimaryBrush}">
                         <StackPanel Margin="0,12,0,0" TextElement.FontWeight="Normal">
-                            <TextBlock Text="Leave unchecked/blank to preserve standard Windows Remote Desktop Connection defaults."
+                            <TextBlock Text="Leave set to Windows RDC default / blank to preserve standard Remote Desktop Connection defaults."
                                        FontSize="11.5"
                                        Foreground="{DynamicResource TextMutedBrush}"
                                        TextWrapping="Wrap"
                                        Margin="0,0,0,10" />
 
-                            <CheckBox x:Name="FullScreenCheckBox"
-                                      Content="Launch in full-screen mode (/f)"
-                                      Margin="0,0,0,6"
-                                      Checked="OnDisplayModeChanged"
-                                      Unchecked="OnDisplayModeChanged"
-                                      Foreground="{DynamicResource TextPrimaryBrush}" />
+                            <!-- Display Mode (3-state to preserve explicit windowed setting — RDP-010) -->
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
 
-                            <CheckBox x:Name="MultiMonCheckBox"
-                                      Content="Use all monitors (/multimon)"
-                                      Margin="0,0,0,6"
-                                      Foreground="{DynamicResource TextPrimaryBrush}" />
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Display Mode" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                    <ComboBox x:Name="DisplayModeCombo"
+                                              SelectedIndex="0"
+                                              SelectionChanged="OnDisplayModeSelectionChanged"
+                                              AutomationProperties.Name="Display Mode">
+                                        <ComboBoxItem Content="Windows RDC default" Tag="default" />
+                                        <ComboBoxItem Content="Full-screen (/f)" Tag="true" />
+                                        <ComboBoxItem Content="Windowed (explicit)" Tag="false" />
+                                    </ComboBox>
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Multi-Monitor" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                    <ComboBox x:Name="MultiMonCombo"
+                                              SelectedIndex="0"
+                                              AutomationProperties.Name="Multi-Monitor Mode">
+                                        <ComboBoxItem Content="Windows RDC default" Tag="default" />
+                                        <ComboBoxItem Content="Use all monitors (/multimon)" Tag="true" />
+                                        <ComboBoxItem Content="Single monitor (explicit)" Tag="false" />
+                                    </ComboBox>
+                                </StackPanel>
+                            </Grid>
 
                             <CheckBox x:Name="AdminSessionCheckBox"
                                       Content="Connect to an administrative session (/admin)"
-                                      Margin="0,0,0,10"
+                                      Margin="0,2,0,10"
                                       Foreground="{DynamicResource TextPrimaryBrush}" />
 
                             <!-- Custom Resolution -->
@@ -255,8 +275,8 @@
                                 </ComboBox>
                             </Grid>
 
-                            <!-- Associated .rdp File -->
-                            <TextBlock Text="Associated .rdp Configuration File (optional)"
+                            <!-- Associated .rdp File (Direct full-trust delegation — RDP-008) -->
+                            <TextBlock Text="Associated .rdp Configuration File (optional, full-trust delegation)"
                                        FontSize="12"
                                        Foreground="{DynamicResource TextSecondaryBrush}"
                                        Margin="0,0,0,4" />
@@ -271,6 +291,7 @@
                                 <TextBox x:Name="RdpFilePathBox"
                                          Grid.Column="0"
                                          Style="{StaticResource ModernTextBoxStyle}"
+                                         TextChanged="OnRdpFilePathChanged"
                                          AutomationProperties.Name="Associated RDP File Path" />
                                 <Button Grid.Column="2"
                                         Content="Browse..."
@@ -283,6 +304,19 @@
                                         Padding="8,6"
                                         Click="OnClearRdpFileClick" />
                             </Grid>
+                            <Border x:Name="AssociatedRdpNoticeBanner"
+                                    Background="{DynamicResource WarningBannerBackgroundBrush}"
+                                    BorderBrush="{DynamicResource WarningBannerBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="10,7"
+                                    Margin="0,2,0,8"
+                                    Visibility="Collapsed">
+                                <TextBlock x:Name="AssociatedRdpNoticeText"
+                                           FontSize="11.5"
+                                           Foreground="{DynamicResource WarningBannerForegroundBrush}"
+                                           TextWrapping="Wrap" />
+                            </Border>
 
                             <!-- Unsupported imported settings info -->
                             <StackPanel x:Name="UnsupportedPanel" Visibility="Collapsed" Margin="0,8,0,0">

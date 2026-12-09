@@ -85,7 +85,7 @@
                        TextWrapping="Wrap" />
         </Border>
 
-        <!-- Open mstsc.exe Warning -->
+        <!-- Open mstsc.exe Blocking Notice (RDP-003) -->
         <Border x:Name="MstscOpenBanner"
                 Grid.Row="4"
                 Background="{DynamicResource WarningBannerBackgroundBrush}"
@@ -95,7 +95,7 @@
                 Padding="12,8"
                 Margin="0,0,0,12"
                 Visibility="Collapsed">
-            <TextBlock Text="Remote Desktop Connection is currently open and may retain or rewrite its connection history. Closing Remote Desktop Connection before proceeding is recommended."
+            <TextBlock Text="Remote Desktop Connection (mstsc.exe) is currently open. To prevent concurrent registry conflicts, close all Remote Desktop Connection windows before removing Windows RDC history. RDPDeck never terminates active RDP sessions."
                        FontSize="12"
                        Foreground="{DynamicResource WarningBannerForegroundBrush}"
                        TextWrapping="Wrap" />

@@ -49,7 +49,8 @@ public sealed class ConfigStore
 
     public ConfigLoadResult Load()
     {
-        if (!File.Exists(ConfigFilePath))
+        var readResult = BoundedFileReader.ReadAllUtf8Text(ConfigFilePath, ConfigValidator.MaxConfigBytes);
+        if (readResult.FileNotFound)
         {
             return new ConfigLoadResult(
                 Config: new RdpDeckConfig(),
@@ -59,21 +60,24 @@ public sealed class ConfigStore
                 WarningMessage: null);
         }
 
+        if (!readResult.Success || readResult.Text is null)
+        {
+            return HandleCorruption(readResult.ErrorMessage ?? "Configuration file could not be read.");
+        }
+
         try
         {
-            var json = File.ReadAllText(ConfigFilePath, Encoding.UTF8);
-            var parsed = JsonSerializer.Deserialize<RdpDeckConfig>(json, JsonOptions);
+            var parsed = JsonSerializer.Deserialize<RdpDeckConfig>(readResult.Text, JsonOptions);
             if (parsed is null)
             {
                 return HandleCorruption("Configuration file deserialized to null.");
             }
 
-            if (parsed.SchemaVersion <= 0 || parsed.SchemaVersion > RdpDeckConfig.CurrentSchemaVersion)
+            var validation = ConfigValidator.ValidateAndNormalize(parsed, isPortableImport: false);
+            if (!validation.IsValid)
             {
-                return HandleCorruption($"Unsupported configuration schema version ({parsed.SchemaVersion}).");
+                return HandleCorruption(validation.ErrorMessage ?? "Configuration file failed structural validation.");
             }
-
-            NormalizeLoadedConfig(parsed);
 
             return new ConfigLoadResult(
                 Config: parsed,
@@ -133,6 +137,19 @@ public sealed class ConfigStore
         }
     }
 
+    public (bool Success, string? ErrorMessage) TrySave(RdpDeckConfig config)
+    {
+        try
+        {
+            Save(config);
+            return (true, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            return (false, ex.Message);
+        }
+    }
+
     private ConfigLoadResult HandleCorruption(string reason)
     {
         string? backupPath = null;
@@ -141,8 +158,9 @@ public sealed class ConfigStore
             if (File.Exists(ConfigFilePath))
             {
                 var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMddHHmmss");
-                backupPath = Path.Combine(ConfigDirectory, $"config.corrupt.{stamp}.json");
-                File.Copy(ConfigFilePath, backupPath, overwrite: true);
+                var suffix = Guid.NewGuid().ToString("N")[..8];
+                backupPath = Path.Combine(ConfigDirectory, $"config.corrupt.{stamp}-{suffix}.json");
+                File.Copy(ConfigFilePath, backupPath, overwrite: false);
             }
         }
         catch

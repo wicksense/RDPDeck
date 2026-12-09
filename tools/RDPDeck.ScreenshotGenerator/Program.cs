@@ -45,7 +45,7 @@ public static class Program
         Console.WriteLine($"Output directory: {outputDir}");
         Directory.CreateDirectory(outputDir);
 
-        var tempRoot = Path.Combine(Path.GetTempPath(), "RDPDeck-Demo");
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"RDPDeck-Demo-{Guid.NewGuid():N}");
         if (Directory.Exists(tempRoot))
         {
             try { Directory.Delete(tempRoot, recursive: true); } catch { /* ignore */ }

@@ -9,8 +9,8 @@ public static class WindowsThemeHelper
     private const string PersonalizeKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     private const string AppsUseLightThemeValue = "AppsUseLightTheme";
 
-    private const int DwmwaUseImmersiveDarkMode = 20;
-    private const int DwmwaWindowCornerPreference = 33;
+    private const uint DwmwaUseImmersiveDarkMode = 20;
+    private const uint DwmwaWindowCornerPreference = 33;
     private const int DwmwcpRound = 2;
 
     public static bool IsWindowsDarkModePreferred()
@@ -41,10 +41,10 @@ public static class WindowsThemeHelper
         try
         {
             var darkModeValue = useDarkTitleBar ? 1 : 0;
-            _ = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref darkModeValue, sizeof(int));
+            _ = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref darkModeValue, (uint)sizeof(int));
 
             var cornerPreference = DwmwcpRound;
-            _ = DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref cornerPreference, sizeof(int));
+            _ = DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref cornerPreference, (uint)sizeof(int));
         }
         catch
         {
@@ -55,7 +55,7 @@ public static class WindowsThemeHelper
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(
         IntPtr hwnd,
-        int dwAttribute,
+        uint dwAttribute,
         ref int pvAttribute,
-        int cbAttribute);
+        uint cbAttribute);
 }

@@ -201,7 +201,7 @@
                                    FontWeight="SemiBold"
                                    Foreground="{DynamicResource TextPrimaryBrush}"
                                    Margin="0,0,0,6" />
-                        <TextBlock Text="RDPDeck is strictly a local launcher for Microsoft's built-in Remote Desktop Connection (mstsc.exe). It makes zero network requests, never stores or reads RDP passwords, never modifies the Windows RDC Servers branch, and only modifies individual MRU values under Default when explicitly confirmed by you (always preceded by a local backup)."
+                        <TextBlock Text="RDPDeck is a local launcher for Microsoft's built-in Remote Desktop Connection (mstsc.exe). It performs no autonomous network requests, host probing, DNS lookups, updates, or telemetry, and never stores or reads RDP passwords. Selecting files on network shares (UNC paths) for import, export, or direct .rdp file association may cause Windows to access those shares. RDPDeck never modifies the Windows RDC Servers branch and only modifies individual MRU values under Default when explicitly confirmed by you (always preceded by a verified local backup)."
                                    FontSize="12"
                                    Foreground="{DynamicResource TextSecondaryBrush}"
                                    TextWrapping="Wrap" />

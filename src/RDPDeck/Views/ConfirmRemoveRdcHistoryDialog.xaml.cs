@@ -33,6 +33,9 @@ public partial class ConfirmRemoveRdcHistoryDialog : Window
         if (isMstscRunning)
         {
             MstscOpenBanner.Visibility = Visibility.Visible;
+            // RDP-003: Refuse registry mutation while mstsc.exe is running rather than merely warning
+            RemoveButton.IsEnabled = false;
+            RemoveButton.ToolTip = "Close Remote Desktop Connection (mstsc.exe) before removing Windows RDC history.";
         }
     }
 

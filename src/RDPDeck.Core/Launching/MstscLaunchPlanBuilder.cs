@@ -8,7 +8,8 @@ public sealed record MstscLaunchPlan(
     IReadOnlyList<string> Arguments,
     string? GeneratedRdpContent,
     string? AssociatedRdpFilePath,
-    string TargetDisplay)
+    string TargetDisplay,
+    bool IsDirectAssociatedRdpFile = false)
 {
     public bool RequiresGeneratedRdpFile => !string.IsNullOrEmpty(GeneratedRdpContent);
 }
@@ -74,23 +75,31 @@ public static class MstscLaunchPlanBuilder
 
         var endpoint = parsedEndpoint.Endpoint;
 
-        // Case 1: User explicitly associated an existing .rdp file
+        // Case 1: User explicitly associated an existing .rdp file (full-trust delegation to native mstsc.exe)
         if (options.HasAssociatedRdpFile)
         {
-            var args = new List<string> { options.AssociatedRdpFilePath!.Trim() };
+            var associatedPath = options.AssociatedRdpFilePath!.Trim();
+            var args = new List<string> { associatedPath };
             AppendStandardSwitches(args, options);
 
+            var displayName = Path.GetFileName(associatedPath);
             return MstscLaunchPlanResult.Success(new MstscLaunchPlan(
                 Arguments: args,
                 GeneratedRdpContent: null,
-                AssociatedRdpFilePath: options.AssociatedRdpFilePath!.Trim(),
-                TargetDisplay: endpoint.OriginalEndpoint));
+                AssociatedRdpFilePath: associatedPath,
+                TargetDisplay: $"{displayName} (associated .rdp file)",
+                IsDirectAssociatedRdpFile: true));
         }
 
         // Case 2: Determine if a minimal generated .rdp file is strictly necessary.
         // Ordinary connections (and discovered connections relying on Windows' own Servers\UsernameHint)
         // launch directly via mstsc.exe /v:<target> with zero temporary files.
-        var needsRdpFile = options.HasGateway || profile.HasExplicitUsernameOverride;
+        // Explicitly disabled FullScreen (false) or UseAllMonitors (false) require a minimal generated .rdp
+        // file because mstsc.exe has no CLI switch to override Default.rdp back to windowed or single-monitor (RDP-010).
+        var needsRdpFile = options.HasGateway
+            || profile.HasExplicitUsernameOverride
+            || options.FullScreen == false
+            || options.UseAllMonitors == false;
 
         if (!needsRdpFile)
         {
@@ -101,7 +110,7 @@ public static class MstscLaunchPlanBuilder
                 Arguments: args,
                 GeneratedRdpContent: null,
                 AssociatedRdpFilePath: null,
-                TargetDisplay: endpoint.OriginalEndpoint));
+                TargetDisplay: endpoint.EffectiveEndpoint));
         }
 
         // Generate minimal, strictly sanitized .rdp file containing ONLY validated supported settings.
@@ -157,7 +166,7 @@ public static class MstscLaunchPlanBuilder
             Arguments: switchArgs,
             GeneratedRdpContent: sb.ToString(),
             AssociatedRdpFilePath: null,
-            TargetDisplay: endpoint.OriginalEndpoint));
+            TargetDisplay: endpoint.EffectiveEndpoint));
     }
 
     private static void AppendStandardSwitches(List<string> args, RdpConnectionOptions options)

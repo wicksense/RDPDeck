@@ -44,15 +44,33 @@ public sealed class RdcHistoryManagementTests : IDisposable
 
         public RdcMruRegistryValue? ReadSingleMruValue(string valueName)
         {
+            var probe = ProbeMruSlot(valueName);
+            return probe.State == RdcMruSlotState.SupportedValue ? probe.Value : null;
+        }
+
+        public RdcMruSlotProbeResult ProbeMruSlot(string valueName)
+        {
             BeforeSingleRead?.Invoke(valueName);
             if (!RdcMruMatcher.TryParseMruValueName(valueName, out var idx))
             {
                 throw new InvalidOperationException("Non-MRU value name rejected.");
             }
 
-            return Values.TryGetValue(valueName, out var entry)
-                ? new RdcMruRegistryValue(valueName, entry.Kind, entry.Value, idx)
-                : null;
+            if (!Values.TryGetValue(valueName, out var entry))
+            {
+                return new RdcMruSlotProbeResult(valueName, RdcMruSlotState.Absent);
+            }
+
+            if (string.IsNullOrWhiteSpace(entry.Value))
+            {
+                return new RdcMruSlotProbeResult(valueName, RdcMruSlotState.BlankOrMalformedValue, Detail: "[Existing blank string]");
+            }
+
+            return new RdcMruSlotProbeResult(
+                valueName,
+                RdcMruSlotState.SupportedValue,
+                new RdcMruRegistryValue(valueName, entry.Kind, entry.Value, idx),
+                entry.Kind.ToString());
         }
 
         public void DeleteMruValue(string valueName)
@@ -176,7 +194,7 @@ public sealed class RdcHistoryManagementTests : IDisposable
         var manager = new RdcHistoryManager(store, new RdcHistoryBackupStore(_tempDir));
         var result = manager.DeleteMatchingEntries("DevHost.example.internal");
 
-        Assert.Equal(RdcHistoryDeleteOutcome.NothingToDelete, result.Outcome);
+        Assert.Equal(RdcHistoryDeleteOutcome.ConcurrencyConflict, result.Outcome);
         Assert.Empty(result.DeletedEntries);
         // The concurrently written unrelated host MUST NOT have been deleted!
         Assert.Equal("completely-different.example.internal", store.Values["MRU0"].Value);

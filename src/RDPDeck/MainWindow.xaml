@@ -541,6 +541,16 @@
                         FontSize="11"
                         VerticalAlignment="Center"
                         AutomationProperties.Name="Dismiss notification" />
+                <Button DockPanel.Dock="Right"
+                        Content="Retry Save"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        Command="{Binding RetrySaveCommand}"
+                        Padding="10,3"
+                        Margin="8,0,6,0"
+                        FontSize="11.5"
+                        VerticalAlignment="Center"
+                        Visibility="{Binding HasPendingConfigSave, Converter={StaticResource BoolToVisibility}}"
+                        AutomationProperties.Name="Retry saving configuration" />
                 <TextBlock Text="{Binding StatusMessage}"
                            FontSize="12.5"
                            TextWrapping="Wrap"

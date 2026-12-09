@@ -1,10 +1,12 @@
 using System.IO;
+using System.Reflection;
 using Microsoft.Win32;
 using RDPDeck.Core.History;
 using RDPDeck.Core.Launching;
 using RDPDeck.Core.Models;
 using RDPDeck.Core.Storage;
 using RDPDeck.ViewModels;
+using RDPDeck.Windows.Integration;
 using RDPDeck.Windows.Registry;
 using Xunit;
 
@@ -165,6 +167,165 @@ public sealed class WindowsRdcHistoryIntegrationTests : IDisposable
         var inspector = new Windows.Integration.WindowsRdcProcessInspector();
         // Should return cleanly without elevating or terminating anything
         _ = inspector.IsMstscRunning();
+    }
+
+    [Fact]
+    public void Rdp004_WindowsMruStore_RestoreNeverOverwritesDwordBinaryMultiStringOrBlankValues()
+    {
+        byte[] binaryBytes = [0x01, 0x02, 0x03, 0x04];
+        string[] multiStr = ["host1.example", "host2.example"];
+
+        using (var defaultKey = Microsoft.Win32.Registry.CurrentUser.CreateSubKey($@"{_isolatedBasePath}\Default"))
+        {
+            defaultKey.SetValue("MRU0", 12345, RegistryValueKind.DWord);
+            defaultKey.SetValue("MRU1", binaryBytes, RegistryValueKind.Binary);
+            defaultKey.SetValue("MRU2", multiStr, RegistryValueKind.MultiString);
+            defaultKey.SetValue("MRU3", string.Empty, RegistryValueKind.String);
+            defaultKey.SetValue("MRU4", "   \t  ", RegistryValueKind.String);
+            // MRU5 intentionally absent — should be restored
+        }
+
+        var mruStore = new WindowsRdcMruRegistryStore(_isolatedBasePath);
+        var backupStore = new RdcHistoryBackupStore(Path.Combine(_tempDir, "Backups", "RdcHistory"));
+        var historyManager = new RdcHistoryManager(mruStore, backupStore);
+
+        var backupDoc = new RdcHistoryBackupDocument
+        {
+            TargetEndpoint = "restored.example",
+            Entries =
+            [
+                new RdcHistoryBackupEntry { ValueName = "MRU0", ValueKind = RdcMruValueKind.String, EndpointValue = "restored.example" },
+                new RdcHistoryBackupEntry { ValueName = "MRU1", ValueKind = RdcMruValueKind.String, EndpointValue = "restored.example" },
+                new RdcHistoryBackupEntry { ValueName = "MRU2", ValueKind = RdcMruValueKind.String, EndpointValue = "restored.example" },
+                new RdcHistoryBackupEntry { ValueName = "MRU3", ValueKind = RdcMruValueKind.String, EndpointValue = "restored.example" },
+                new RdcHistoryBackupEntry { ValueName = "MRU4", ValueKind = RdcMruValueKind.String, EndpointValue = "restored.example" },
+                new RdcHistoryBackupEntry { ValueName = "MRU5", ValueKind = RdcMruValueKind.String, EndpointValue = "restored.example" }
+            ]
+        };
+
+        var restore = historyManager.RestoreBackup(backupDoc);
+
+        Assert.True(restore.SucceededWithoutErrors);
+        Assert.Equal(1, restore.RestoredCount);
+        Assert.Equal(5, restore.Conflicts.Count);
+
+        using var check = Microsoft.Win32.Registry.CurrentUser.OpenSubKey($@"{_isolatedBasePath}\Default", writable: false)!;
+        Assert.Equal(RegistryValueKind.DWord, check.GetValueKind("MRU0"));
+        Assert.Equal(12345, check.GetValue("MRU0"));
+        Assert.Equal(RegistryValueKind.Binary, check.GetValueKind("MRU1"));
+        Assert.Equal(binaryBytes, check.GetValue("MRU1") as byte[]);
+        Assert.Equal(RegistryValueKind.MultiString, check.GetValueKind("MRU2"));
+        Assert.Equal(multiStr, check.GetValue("MRU2") as string[]);
+        Assert.Equal(RegistryValueKind.String, check.GetValueKind("MRU3"));
+        Assert.Equal(string.Empty, check.GetValue("MRU3") as string);
+        Assert.Equal(RegistryValueKind.String, check.GetValueKind("MRU4"));
+        Assert.Equal("   \t  ", check.GetValue("MRU4") as string);
+        Assert.Equal("restored.example", check.GetValue("MRU5") as string);
+    }
+
+    [Fact]
+    public async Task Rdp003_WindowsMruStore_CrossProcessMutexSerializesAndMstscBlocksMutation()
+    {
+        using (var defaultKey = Microsoft.Win32.Registry.CurrentUser.CreateSubKey($@"{_isolatedBasePath}\Default"))
+        {
+            defaultKey.SetValue("MRU0", "locked.example", RegistryValueKind.String);
+        }
+
+        var mruStore = new WindowsRdcMruRegistryStore(_isolatedBasePath);
+        var backupStore = new RdcHistoryBackupStore(Path.Combine(_tempDir, "Backups", "RdcHistory"));
+
+        // 1. Verify cross-process named Mutex blocks a competing thread/instance acquisition
+        using (var heldLease = mruStore.AcquireCrossProcessLock(TimeSpan.FromSeconds(2)))
+        {
+            var timedOut = await Task.Run(() =>
+            {
+                try
+                {
+                    using var second = mruStore.AcquireCrossProcessLock(TimeSpan.FromMilliseconds(150));
+                    return false;
+                }
+                catch (TimeoutException)
+                {
+                    return true;
+                }
+            });
+
+            Assert.True(timedOut, "Second named-mutex acquisition should time out while first instance holds the lock.");
+        }
+
+        // 2. Verify running mstsc.exe causes hard refusal without modifying synthetic registry
+        var blockingManager = new RdcHistoryManager(
+            mruStore,
+            backupStore,
+            processInspector: new FakeProcessInspector(isRunning: true),
+            crossProcessLockFactory: () => mruStore.AcquireCrossProcessLock());
+
+        var blocked = blockingManager.DeleteMatchingEntries("locked.example");
+        Assert.Equal(RdcHistoryDeleteOutcome.RdcProcessRunning, blocked.Outcome);
+
+        using var check = Microsoft.Win32.Registry.CurrentUser.OpenSubKey($@"{_isolatedBasePath}\Default", writable: false)!;
+        Assert.Equal("locked.example", check.GetValue("MRU0"));
+    }
+
+    [Fact]
+    public void Rdp001_Rdp005_MainViewModel_BindsExactProfileAndRecoversFailedConfigSaveViaPendingJournal()
+    {
+        using (var defaultKey = Microsoft.Win32.Registry.CurrentUser.CreateSubKey($@"{_isolatedBasePath}\Default"))
+        {
+            defaultKey.SetValue("MRU0", "persist-fail.example", RegistryValueKind.String);
+        }
+
+        using (var srvKey = Microsoft.Win32.Registry.CurrentUser.CreateSubKey($@"{_isolatedBasePath}\Servers\persist-fail.example"))
+        {
+            srvKey.SetValue("UsernameHint", @"CORP\bob", RegistryValueKind.String);
+        }
+
+        var configDir = Path.Combine(_tempDir, "ConfigLockTest");
+        var backupDir = Path.Combine(_tempDir, "Backups", "RdcHistory");
+        var configStore = new ConfigStore(configDir);
+        var mruStore = new WindowsRdcMruRegistryStore(_isolatedBasePath);
+        var backupStore = new RdcHistoryBackupStore(backupDir);
+        var processInspector = new FakeProcessInspector(isRunning: false);
+        var historyManager = new RdcHistoryManager(mruStore, backupStore, processInspector: processInspector);
+        var reader = new WindowsRdcRegistryReader(_isolatedBasePath);
+
+        var vm = new MainViewModel(configStore, reader, new NoOpLauncher(), null, null, historyManager, backupStore, processInspector);
+        vm.Initialize();
+
+        var discovered = vm.Config.Connections.Single(c => c.Host == "persist-fail.example");
+        var (ok, target, err) = vm.CreateConfirmedHistoryRemovalTarget(discovered);
+        Assert.True(ok, err);
+
+        // Hold an exclusive lock on config.json to force a real Windows IOException during File.Move/Save
+        using (var lockStream = new FileStream(configStore.ConfigFilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var result = vm.RemoveFromWindowsRdcHistory(target!);
+            Assert.Equal(RdcHistoryDeleteOutcome.RegistryRemovedLocalSaveFailed, result.Outcome);
+            Assert.False(result.LocalConfigPersisted);
+            Assert.True(result.PendingRecoveryRecorded);
+            Assert.Equal(StatusSeverity.Error, vm.StatusSeverity);
+            Assert.True(vm.HasPendingConfigSave);
+            Assert.False(string.IsNullOrWhiteSpace(result.BackupFilePath));
+        }
+
+        // Now simulate restart: lock is released, fresh MainViewModel.Initialize() MUST reconcile
+        // PendingExclusionJournal BEFORE discovery so Servers does NOT resurrect persist-fail.example!
+        var vmRestarted = new MainViewModel(configStore, reader, new NoOpLauncher(), null, null, historyManager, backupStore, processInspector);
+        vmRestarted.Initialize();
+
+        Assert.DoesNotContain(vmRestarted.Config.Connections, c => c.Host == "persist-fail.example");
+        Assert.Contains(vmRestarted.Config.DeletedDiscoveredExclusions, e => e.NormalizedKey == "persist-fail.example:3389");
+    }
+
+    [Fact]
+    public void H004_WindowsTrayIcon_AppendMenuWUsesPointerSizedUIntPtrParameter()
+    {
+        var method = typeof(WindowsTrayIcon).GetMethod("AppendMenuW", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(method);
+        var parameters = method!.GetParameters();
+        Assert.Equal(4, parameters.Length);
+        Assert.Equal(typeof(nuint), parameters[2].ParameterType);
+        Assert.Equal(8, IntPtr.Size); // 64-bit native x64 or ARM64 process
     }
 
     public void Dispose()

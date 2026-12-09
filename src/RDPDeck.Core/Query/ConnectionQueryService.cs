@@ -23,7 +23,14 @@ public static class ConnectionQueryService
         ConnectionSortBy sortBy,
         bool includeHidden = false)
     {
-        var groupNames = groups.ToDictionary(g => g.Id, g => g.Name, StringComparer.Ordinal);
+        var groupNames = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var group in groups)
+        {
+            if (group is not null && !string.IsNullOrWhiteSpace(group.Id))
+            {
+                groupNames.TryAdd(group.Id, group.Name ?? string.Empty);
+            }
+        }
         var trimmedQuery = searchQuery?.Trim();
 
         var filtered = connections.Where(c => includeHidden || !c.IsHidden);
@@ -100,9 +107,18 @@ public static class ConnectionQueryService
             }
         }
 
-        // 3. User-defined Groups in custom group order
-        var validGroupIds = new HashSet<string>(config.Groups.Select(g => g.Id), StringComparer.Ordinal);
+        // 3. User-defined Groups in custom group order (deduplicated defensively by ID)
+        var validGroupIds = new HashSet<string>(StringComparer.Ordinal);
+        var uniqueGroups = new List<ConnectionGroup>();
         foreach (var group in config.Groups.OrderBy(g => g.SortOrder).ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            if (group is not null && !string.IsNullOrWhiteSpace(group.Id) && validGroupIds.Add(group.Id))
+            {
+                uniqueGroups.Add(group);
+            }
+        }
+
+        foreach (var group in uniqueGroups)
         {
             var groupItems = filtered
                 .Where(c => string.Equals(c.GroupId, group.Id, StringComparison.Ordinal))

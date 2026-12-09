@@ -92,11 +92,38 @@ public sealed class WindowsMstscLauncherIntegrationTests : IDisposable
         var generatedRdpPath = starter.LastStartInfo.ArgumentList[0];
         Assert.True(File.Exists(generatedRdpPath));
         Assert.EndsWith(".rdp", generatedRdpPath, StringComparison.OrdinalIgnoreCase);
+        // H-002: Filename must be full random GUID and must not leak profile ID
+        Assert.DoesNotContain("abc123", Path.GetFileName(generatedRdpPath), StringComparison.OrdinalIgnoreCase);
 
         var text = File.ReadAllText(generatedRdpPath);
         Assert.Contains("full address:s:app.internal:3390", text);
         Assert.Contains("gatewayhostname:s:rdg.example.com", text);
         Assert.Contains("username:s:CORP\\ops", text);
+    }
+
+    [Fact]
+    public void H002_Launch_CleansUpGeneratedTempFileImmediatelyWhenProcessStartFails()
+    {
+        var starter = new CapturingProcessStarter
+        {
+            NextOutcome = new ProcessStartOutcome(false, null, "Simulated CreateProcess failure")
+        };
+        var launcher = new WindowsMstscLauncher(starter, _tempLaunchDir);
+
+        var profile = new ConnectionProfile
+        {
+            Id = "fail-profile-id",
+            FriendlyName = "Failing Gateway",
+            OriginalEndpoint = "app.internal",
+            Host = "app.internal",
+            RdpOptions = new RdpConnectionOptions { GatewayHostname = "rdg.example.com" }
+        };
+
+        var result = launcher.Launch(profile);
+        Assert.False(result.Launched);
+        Assert.NotNull(starter.LastStartInfo);
+        var generatedRdpPath = starter.LastStartInfo!.ArgumentList[0];
+        Assert.False(File.Exists(generatedRdpPath), "Temporary .rdp file should be deleted immediately on launch failure.");
     }
 
     [Fact]

@@ -122,9 +122,9 @@ public sealed class WindowsTrayIcon : IDisposable
 
         try
         {
-            AppendMenuW(menu, MfString, CmdOpen, "Open RDPDeck");
-            AppendMenuW(menu, MfSeparator, 0, null);
-            AppendMenuW(menu, MfString, CmdExit, "Exit");
+            AppendMenuW(menu, MfString, (nuint)CmdOpen, "Open RDPDeck");
+            AppendMenuW(menu, MfSeparator, (nuint)0, null);
+            AppendMenuW(menu, MfString, (nuint)CmdExit, "Exit");
 
             GetCursorPos(out var pt);
             SetForegroundWindow(_hwnd);
@@ -253,9 +253,10 @@ public sealed class WindowsTrayIcon : IDisposable
     [DllImport("user32.dll")]
     private static extern IntPtr CreatePopupMenu();
 
+    // H-004: uIDNewItem is Win32 UINT_PTR (pointer-sized on both x64 and ARM64)
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool AppendMenuW(IntPtr hMenu, uint uFlags, uint uIDNewItem, string? lpNewItem);
+    private static extern bool AppendMenuW(IntPtr hMenu, uint uFlags, nuint uIDNewItem, string? lpNewItem);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

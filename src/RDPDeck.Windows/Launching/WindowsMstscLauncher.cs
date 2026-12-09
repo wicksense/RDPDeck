@@ -141,12 +141,12 @@ public sealed class WindowsMstscLauncher : IRdpLauncher
             WorkingDirectory = Path.GetDirectoryName(mstscPath) ?? Environment.SystemDirectory
         };
 
+        string? generatedPath = null;
         if (plan.RequiresGeneratedRdpFile)
         {
-            string generatedPath;
             try
             {
-                generatedPath = WriteLaunchRdpFile(profile.Id, plan.GeneratedRdpContent!);
+                generatedPath = WriteLaunchRdpFile(plan.GeneratedRdpContent!);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -173,6 +173,12 @@ public sealed class WindowsMstscLauncher : IRdpLauncher
         var outcome = _processStarter.Start(startInfo);
         if (!outcome.Started)
         {
+            // H-002: Clean up temporary launch file immediately if mstsc.exe failed to start
+            if (!string.IsNullOrEmpty(generatedPath))
+            {
+                try { File.Delete(generatedPath); } catch { /* best-effort cleanup */ }
+            }
+
             return new LaunchResult(
                 Launched: false,
                 Message: "Failed to launch Windows Remote Desktop Connection.",
@@ -180,38 +186,27 @@ public sealed class WindowsMstscLauncher : IRdpLauncher
         }
 
         // Explicitly describe this as launching mstsc.exe — never claim remote connection success.
+        var launchSummary = plan.IsDirectAssociatedRdpFile
+            ? $"Launched Remote Desktop Connection using associated file '{plan.TargetDisplay}' for {profile.DisplayTitle}."
+            : $"Launched Remote Desktop Connection for {profile.DisplayTitle}.";
+
         return new LaunchResult(
             Launched: true,
-            Message: $"Launched Remote Desktop Connection for {profile.DisplayTitle}.",
+            Message: launchSummary,
             ErrorDetail: null,
             ProcessId: outcome.ProcessId);
     }
 
-    private string WriteLaunchRdpFile(string profileId, string content)
+    public void CleanupStaleLaunchFiles(TimeSpan? maxAge = null)
     {
-        Directory.CreateDirectory(_launchWorkingDir);
-        CleanupOldLaunchFiles();
-
-        // Derive safe filename strictly from alphanumeric characters + GUID, never from endpoint text
-        var safeId = new string(profileId.Where(char.IsAsciiLetterOrDigit).Take(32).ToArray());
-        if (string.IsNullOrEmpty(safeId))
+        if (!Directory.Exists(_launchWorkingDir))
         {
-            safeId = Guid.NewGuid().ToString("N");
+            return;
         }
 
-        var fileName = $"rdpdeck-{safeId}-{Guid.NewGuid().ToString("N")[..8]}.rdp";
-        var fullPath = Path.Combine(_launchWorkingDir, fileName);
-
-        // mstsc.exe natively prefers UTF-16LE with BOM
-        File.WriteAllText(fullPath, content, new UnicodeEncoding(bigEndian: false, byteOrderMark: true));
-        return fullPath;
-    }
-
-    private void CleanupOldLaunchFiles()
-    {
         try
         {
-            var cutoff = DateTime.UtcNow.AddHours(-24);
+            var cutoff = DateTime.UtcNow - (maxAge ?? TimeSpan.FromHours(1));
             foreach (var file in Directory.EnumerateFiles(_launchWorkingDir, "rdpdeck-*.rdp"))
             {
                 try
@@ -231,5 +226,22 @@ public sealed class WindowsMstscLauncher : IRdpLauncher
         {
             // Cleanup is strictly best-effort.
         }
+    }
+
+    private string WriteLaunchRdpFile(string content)
+    {
+        Directory.CreateDirectory(_launchWorkingDir);
+        CleanupStaleLaunchFiles(TimeSpan.FromHours(24));
+
+        // H-002: Exclusive FileMode.CreateNew with full random filename (no profile ID or endpoint text)
+        var fileName = $"rdpdeck-{Guid.NewGuid():N}.rdp";
+        var fullPath = Path.Combine(_launchWorkingDir, fileName);
+
+        // mstsc.exe natively prefers UTF-16LE with BOM
+        using var fs = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
+        using var writer = new StreamWriter(fs, new UnicodeEncoding(bigEndian: false, byteOrderMark: true));
+        writer.Write(content);
+        writer.Flush();
+        return fullPath;
     }
 }

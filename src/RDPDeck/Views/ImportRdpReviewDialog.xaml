@@ -96,9 +96,10 @@
                                    FontWeight="SemiBold"
                                    Foreground="{DynamicResource TextPrimaryBrush}"
                                    Margin="0,0,0,6" />
-                        <TextBlock Text="These settings were present in the .rdp file and will not be applied automatically:"
+                        <TextBlock Text="These settings were present in the .rdp file and will not be enforced by RDPDeck (Windows Remote Desktop Connection defaults apply):"
                                    FontSize="11.5"
                                    Foreground="{DynamicResource TextSecondaryBrush}"
+                                   TextWrapping="Wrap"
                                    Margin="0,0,0,6" />
                         <TextBox x:Name="UnsupportedListBox"
                                  IsReadOnly="True"

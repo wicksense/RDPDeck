@@ -35,19 +35,23 @@ public partial class ImportRdpReviewDialog : Window
     {
         var profile = _result.Profile!;
         FriendlyNameBox.Text = profile.FriendlyName;
-        EndpointSummaryText.Text = $"Endpoint: {profile.OriginalEndpoint}";
+        EndpointSummaryText.Text = $"Endpoint: {profile.EffectiveEndpoint}";
 
         var options = new List<string>();
         if (!string.IsNullOrWhiteSpace(profile.UsernameHint)) options.Add($"Username hint: {profile.UsernameHint}");
-        if (profile.RdpOptions.FullScreen == true) options.Add("Full-screen");
-        if (profile.RdpOptions.UseAllMonitors == true) options.Add("All monitors");
-        if (profile.RdpOptions.HasCustomResolution) options.Add($"Resolution: {profile.RdpOptions.DesktopWidth}×{profile.RdpOptions.DesktopHeight}");
-        if (profile.RdpOptions.AdminSession == true) options.Add("Administrative session");
+        if (profile.RdpOptions.FullScreen == true) options.Add("Display: Full-screen");
+        else if (profile.RdpOptions.FullScreen == false) options.Add("Display: Windowed (explicit)");
+        if (profile.RdpOptions.UseAllMonitors == true) options.Add("Monitors: All monitors");
+        else if (profile.RdpOptions.UseAllMonitors == false) options.Add("Monitors: Single monitor (explicit)");
+        if (profile.RdpOptions.HasCustomResolution && profile.RdpOptions.FullScreen != true)
+            options.Add($"Resolution: {profile.RdpOptions.DesktopWidth}×{profile.RdpOptions.DesktopHeight}");
+        if (profile.RdpOptions.AdminSession == true) options.Add("Session: Administrative (/admin)");
+        else if (profile.RdpOptions.AdminSession == false) options.Add("Session: Standard (non-admin)");
         if (profile.RdpOptions.HasGateway) options.Add($"RD Gateway: {profile.RdpOptions.GatewayHostname}");
 
         OptionsSummaryText.Text = options.Count > 0
-            ? "Supported settings: " + string.Join(" · ", options)
-            : "Standard native Remote Desktop Connection settings.";
+            ? "Supported settings (will be enforced): " + string.Join(" · ", options)
+            : "Standard native Remote Desktop Connection defaults.";
 
         var groups = new List<GroupChoice> { new(null, "(Ungrouped)") };
         groups.AddRange(_viewModel.Groups.Select(g => new GroupChoice(g.Id, g.Name)));
@@ -85,10 +89,20 @@ public partial class ImportRdpReviewDialog : Window
             profile.FriendlyName = FriendlyNameBox.Text.Trim();
         }
 
-        _viewModel.CommitImportedRdpProfile(
+        var saveResult = _viewModel.CommitImportedRdpProfile(
             profile,
             GroupComboBox.SelectedValue as string,
             FavoriteCheckBox.IsChecked == true);
+
+        if (!saveResult.Success)
+        {
+            MessageBox.Show(
+                this,
+                $"Connection was added in this session, but configuration could not be saved:\n{saveResult.ErrorMessage}",
+                "Save Failed",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
 
         DialogResult = true;
         Close();

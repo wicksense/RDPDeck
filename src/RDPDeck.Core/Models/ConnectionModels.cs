@@ -51,6 +51,7 @@ public sealed class RdpConnectionOptions
     public string? GatewayHostname { get; set; }
     public int? GatewayUsageMethod { get; set; }
     public string? AssociatedRdpFilePath { get; set; }
+    public string? AssociatedRdpFileSha256 { get; set; }
     public List<string> UnsupportedImportedSettings { get; set; } = [];
 
     [JsonIgnore]
@@ -81,6 +82,7 @@ public sealed class RdpConnectionOptions
         GatewayHostname = GatewayHostname,
         GatewayUsageMethod = GatewayUsageMethod,
         AssociatedRdpFilePath = AssociatedRdpFilePath,
+        AssociatedRdpFileSha256 = AssociatedRdpFileSha256,
         UnsupportedImportedSettings = [.. UnsupportedImportedSettings]
     };
 }
@@ -115,7 +117,36 @@ public sealed class ConnectionProfile
 
     [JsonIgnore]
     public string DisplayTitle =>
-        string.IsNullOrWhiteSpace(FriendlyName) ? OriginalEndpoint : FriendlyName;
+        string.IsNullOrWhiteSpace(FriendlyName) ? EffectiveEndpoint : FriendlyName;
+
+    /// <summary>
+    /// Single authoritative effective endpoint string combining host and effective port.
+    /// Guarantees tiles, confirmation dialogs, copy actions, history matching, and mstsc.exe agree.
+    /// </summary>
+    [JsonIgnore]
+    public string EffectiveEndpoint
+    {
+        get
+        {
+            var parsed = Validation.EndpointParser.TryParse(OriginalEndpoint, Port);
+            if (parsed.IsValid && parsed.Endpoint is not null)
+            {
+                return parsed.Endpoint.EffectiveEndpoint;
+            }
+
+            if (!string.IsNullOrWhiteSpace(Host))
+            {
+                var isIpv6 = Host.Contains(':');
+                if (HasNonDefaultPort)
+                {
+                    return isIpv6 ? $"[{Host}]:{Port!.Value}" : $"{Host}:{Port!.Value}";
+                }
+                return isIpv6 ? $"[{Host}]" : Host;
+            }
+
+            return OriginalEndpoint;
+        }
+    }
 
     [JsonIgnore]
     public bool HasExplicitUsernameOverride =>

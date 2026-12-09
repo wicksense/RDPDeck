@@ -120,10 +120,21 @@ public partial class SettingsDialog : Window
             return;
         }
 
-        var summary = _viewModel.ApplyConfigurationMerge(validated.Config);
+        var (summary, saveResult) = _viewModel.ApplyConfigurationMerge(validated.Config);
         var warnings = validated.Warnings.Count > 0
             ? "\n\nNotes:\n- " + string.Join("\n- ", validated.Warnings)
             : string.Empty;
+
+        if (!saveResult.Success)
+        {
+            MessageBox.Show(
+                this,
+                $"Merged in memory ({summary.ConnectionsAdded} added, {summary.ConnectionsUpdated} updated, {summary.GroupsAdded} groups added), but configuration could not be saved to disk:\n{saveResult.ErrorMessage}{warnings}",
+                "Merge Save Warning",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
 
         MessageBox.Show(
             this,
@@ -166,8 +177,17 @@ public partial class SettingsDialog : Window
             return;
         }
 
-        _viewModel.ApplyConfigurationReplace(validated.Config);
+        var saveResult = _viewModel.ApplyConfigurationReplace(validated.Config);
         LoadFromPreferences();
+        if (!saveResult.Success)
+        {
+            MessageBox.Show(
+                this,
+                $"Configuration was replaced in memory, but could not be saved to disk:\n{saveResult.ErrorMessage}",
+                "Save Failed",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
     }
 
     private void OnRestoreRdcHistoryClick(object sender, RoutedEventArgs e)
@@ -202,7 +222,16 @@ public partial class SettingsDialog : Window
             return;
         }
 
-        _viewModel.RestoreDefaultSettings();
+        var saveResult = _viewModel.RestoreDefaultSettings();
         LoadFromPreferences();
+        if (!saveResult.Success)
+        {
+            MessageBox.Show(
+                this,
+                $"Default settings were applied in memory, but could not be saved to disk:\n{saveResult.ErrorMessage}",
+                "Save Failed",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
     }
 }

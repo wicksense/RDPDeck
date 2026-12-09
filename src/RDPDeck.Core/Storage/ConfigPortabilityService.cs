@@ -43,10 +43,11 @@ public sealed class ConfigPortabilityService
 
         foreach (var conn in portable.Connections)
         {
-            // Machine-specific absolute .rdp file paths are not portable across machines
+            // Machine-specific absolute .rdp file paths and local hashes are not portable across machines
             if (conn.RdpOptions is not null)
             {
                 conn.RdpOptions.AssociatedRdpFilePath = null;
+                conn.RdpOptions.AssociatedRdpFileSha256 = null;
             }
         }
 
@@ -80,170 +81,13 @@ public sealed class ConfigPortabilityService
             return ConfigImportValidationResult.Failure("Import file contains no configuration data.");
         }
 
-        if (imported.SchemaVersion <= 0 || imported.SchemaVersion > RdpDeckConfig.CurrentSchemaVersion)
+        var validation = ConfigValidator.ValidateAndNormalize(imported, isPortableImport: true);
+        if (!validation.IsValid)
         {
-            return ConfigImportValidationResult.Failure(
-                $"Unsupported configuration schema version ({imported.SchemaVersion}).");
+            return ConfigImportValidationResult.Failure(validation.ErrorMessage ?? "Import file failed validation.");
         }
 
-        ConfigStore.NormalizeLoadedConfig(imported);
-        var warnings = new List<string>();
-
-        // Validate custom icons first (Base64 + magic bytes + size cap)
-        var validIcons = new List<CustomIconAsset>();
-        var validIconIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var icon in imported.CustomIcons)
-        {
-            if (string.IsNullOrWhiteSpace(icon.Id) || string.IsNullOrWhiteSpace(icon.DataBase64))
-            {
-                warnings.Add("Skipped an incomplete custom icon entry.");
-                continue;
-            }
-
-            try
-            {
-                var bytes = Convert.FromBase64String(icon.DataBase64);
-                var check = EndpointParser.ValidateCustomIconBytes(bytes);
-                if (!check.IsValid)
-                {
-                    warnings.Add($"Skipped invalid custom icon '{icon.Name}': {check.ErrorMessage}");
-                    continue;
-                }
-
-                icon.ContentType = check.ContentType!;
-                if (validIconIds.Add(icon.Id))
-                {
-                    validIcons.Add(icon);
-                }
-            }
-            catch (FormatException)
-            {
-                warnings.Add("Skipped a custom icon with invalid Base64 data.");
-            }
-        }
-        imported.CustomIcons = validIcons;
-
-        // Validate groups
-        var validGroups = new List<ConnectionGroup>();
-        var validGroupIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var group in imported.Groups)
-        {
-            var trimmedName = group.Name?.Trim();
-            if (string.IsNullOrWhiteSpace(trimmedName) || trimmedName.Any(char.IsControl))
-            {
-                warnings.Add("Skipped a group with an invalid name.");
-                continue;
-            }
-
-            group.Name = trimmedName;
-            if (validGroupIds.Add(group.Id))
-            {
-                validGroups.Add(group);
-            }
-        }
-        imported.Groups = validGroups;
-
-        // Validate connections strictly as untrusted data
-        var validConnections = new List<ConnectionProfile>();
-        foreach (var conn in imported.Connections)
-        {
-            var parsed = EndpointParser.TryParse(conn.OriginalEndpoint, conn.Port);
-            if (!parsed.IsValid || parsed.Endpoint is null)
-            {
-                return ConfigImportValidationResult.Failure(
-                    $"Import contains an invalid connection endpoint: {parsed.ErrorMessage}");
-            }
-
-            var userCheck = EndpointParser.ValidateUsernameHint(conn.UsernameHint);
-            if (!userCheck.IsValid)
-            {
-                return ConfigImportValidationResult.Failure(
-                    $"Import contains an invalid username hint: {userCheck.ErrorMessage}");
-            }
-
-            var resCheck = EndpointParser.ValidateResolution(conn.RdpOptions.DesktopWidth, conn.RdpOptions.DesktopHeight);
-            if (!resCheck.IsValid)
-            {
-                return ConfigImportValidationResult.Failure(
-                    $"Import contains an invalid display resolution: {resCheck.ErrorMessage}");
-            }
-
-            var gwCheck = EndpointParser.ValidateGatewayHostname(conn.RdpOptions.GatewayHostname);
-            if (!gwCheck.IsValid)
-            {
-                return ConfigImportValidationResult.Failure(gwCheck.ErrorMessage!);
-            }
-
-            // Never accept arbitrary local .rdp file paths blindly from an untrusted imported config
-            if (!string.IsNullOrWhiteSpace(conn.RdpOptions.AssociatedRdpFilePath))
-            {
-                conn.RdpOptions.AssociatedRdpFilePath = null;
-                warnings.Add("Cleared a machine-specific associated .rdp file path during import.");
-            }
-
-            // Normalize parsed endpoint fields while preserving original representation
-            conn.OriginalEndpoint = parsed.Endpoint.OriginalEndpoint;
-            conn.Host = parsed.Endpoint.Host;
-            conn.Port = parsed.Endpoint.Port;
-
-            if (conn.Source == ConnectionSource.Discovered && string.IsNullOrWhiteSpace(conn.DiscoveredKey))
-            {
-                conn.DiscoveredKey = parsed.Endpoint.NormalizedKey;
-            }
-
-            if (!string.IsNullOrWhiteSpace(conn.GroupId) && !validGroupIds.Contains(conn.GroupId))
-            {
-                conn.GroupId = null;
-            }
-
-            // Validate icon key
-            if (conn.IconKey.StartsWith(BuiltInIcons.CustomPrefix, StringComparison.Ordinal))
-            {
-                var customId = conn.IconKey[BuiltInIcons.CustomPrefix.Length..];
-                if (!validIconIds.Contains(customId))
-                {
-                    conn.IconKey = BuiltInIcons.DefaultIconKey;
-                }
-            }
-            else if (!BuiltInIcons.IsBuiltIn(conn.IconKey))
-            {
-                conn.IconKey = BuiltInIcons.DefaultIconKey;
-            }
-
-            validConnections.Add(conn);
-        }
-        imported.Connections = validConnections;
-
-        // Validate deleted discovery exclusions
-        var validExclusions = new List<DeletedDiscoveredExclusion>();
-        var seenExclusions = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var exclusion in imported.DeletedDiscoveredExclusions)
-        {
-            if (string.IsNullOrWhiteSpace(exclusion.OriginalEndpoint))
-            {
-                continue;
-            }
-
-            var parsed = EndpointParser.TryParse(exclusion.OriginalEndpoint);
-            if (!parsed.IsValid || parsed.Endpoint is null)
-            {
-                warnings.Add("Skipped an invalid deleted connection exclusion during import.");
-                continue;
-            }
-
-            exclusion.NormalizedKey = parsed.Endpoint.NormalizedKey;
-            exclusion.OriginalEndpoint = parsed.Endpoint.OriginalEndpoint;
-            if (seenExclusions.Add(exclusion.NormalizedKey))
-            {
-                validExclusions.Add(exclusion);
-            }
-        }
-        imported.DeletedDiscoveredExclusions = validExclusions;
-
-        // Always keep LaunchAtSignIn disabled when importing onto another computer
-        imported.Preferences.LaunchAtSignIn = false;
-
-        return new ConfigImportValidationResult(true, imported, null, warnings);
+        return new ConfigImportValidationResult(true, imported, null, validation.Warnings);
     }
 
     public ConfigMergeSummary MergeInto(RdpDeckConfig target, RdpDeckConfig imported)
@@ -318,7 +162,10 @@ public sealed class ConfigPortabilityService
             }
         }
 
-        // 4. Merge connections
+        // 4. Merge connections while enforcing strict unique connection IDs (RDP-001)
+        var targetConnectionIds = new HashSet<string>(
+            target.Connections.Select(c => c.Id),
+            StringComparer.Ordinal);
         var nextConnOrder = target.Connections.Count == 0 ? 0 : target.Connections.Max(c => c.SortOrder) + 1;
         foreach (var impConn in imported.Connections)
         {
@@ -354,6 +201,17 @@ public sealed class ConfigPortabilityService
 
             // Add new connection (distinct manual profiles with same endpoint are intentionally preserved!)
             var clone = impConn.Clone();
+            if (string.IsNullOrWhiteSpace(clone.Id) || !targetConnectionIds.Add(clone.Id))
+            {
+                string freshId;
+                do
+                {
+                    freshId = Guid.NewGuid().ToString("N");
+                }
+                while (!targetConnectionIds.Add(freshId));
+                clone.Id = freshId;
+            }
+
             clone.GroupId = remappedGroupId;
             clone.SortOrder = nextConnOrder++;
             target.Connections.Add(clone);
@@ -367,6 +225,12 @@ public sealed class ConfigPortabilityService
     {
         ArgumentNullException.ThrowIfNull(validatedImport);
         var copy = validatedImport.Clone();
+        var check = ConfigValidator.ValidateAndNormalize(copy, isPortableImport: true);
+        if (!check.IsValid)
+        {
+            throw new InvalidOperationException(check.ErrorMessage ?? "Replacement configuration failed validation.");
+        }
+
         copy.ExportedAtUtc = null;
         copy.Preferences.LaunchAtSignIn = false;
         return copy;
