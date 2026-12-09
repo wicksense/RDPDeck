@@ -64,6 +64,7 @@ $runKeyPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $currentUserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $perUserInstallerProductsPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\$currentUserSid\Products"
 $machineInstallerProductsPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18\Products"
+$machineClassesProductsPath = "HKLM:\SOFTWARE\Classes\Installer\Products"
 $hkcuInstallerProductsPath = "HKCU:\Software\Microsoft\Installer\Products"
 $hklmUninstallPath = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
 $rdcRegPath = "HKCU:\Software\Microsoft\Terminal Server Client"
@@ -388,14 +389,6 @@ function Get-HkcuInstallerProductEntries {
 
 function Get-MachineWideRdpDeckEntries {
     $matches = @()
-    if (Test-Path $hklmUninstallPath) {
-        foreach ($item in (Get-ChildItem -Path $hklmUninstallPath -ErrorAction SilentlyContinue)) {
-            $props = Get-ItemProperty -Path $item.PSPath -ErrorAction SilentlyContinue
-            if ($null -ne $props -and $props.PSObject.Properties["DisplayName"] -and $props.DisplayName -eq "RDPDeck") {
-                $matches += $props
-            }
-        }
-    }
     if (Test-Path $machineInstallerProductsPath) {
         foreach ($prod in (Get-ChildItem -Path $machineInstallerProductsPath -ErrorAction SilentlyContinue)) {
             $ipPath = Join-Path $prod.PSPath "InstallProperties"
@@ -404,6 +397,27 @@ function Get-MachineWideRdpDeckEntries {
                 if ($null -ne $props -and $props.PSObject.Properties["DisplayName"] -and $props.DisplayName -eq "RDPDeck") {
                     $matches += $props
                 }
+            }
+        }
+    }
+    if (Test-Path $machineClassesProductsPath) {
+        foreach ($prod in (Get-ChildItem -Path $machineClassesProductsPath -ErrorAction SilentlyContinue)) {
+            $props = Get-ItemProperty -Path $prod.PSPath -ErrorAction SilentlyContinue
+            if ($null -ne $props -and $props.PSObject.Properties["ProductName"] -and $props.ProductName -eq "RDPDeck") {
+                $matches += $props
+            }
+        }
+    }
+    return $matches
+}
+
+function Get-HklmUninstallRdpDeckEntries {
+    $matches = @()
+    if (Test-Path $hklmUninstallPath) {
+        foreach ($item in (Get-ChildItem -Path $hklmUninstallPath -ErrorAction SilentlyContinue)) {
+            $props = Get-ItemProperty -Path $item.PSPath -ErrorAction SilentlyContinue
+            if ($null -ne $props -and $props.PSObject.Properties["DisplayName"] -and $props.DisplayName -eq "RDPDeck") {
+                $matches += $props
             }
         }
     }
@@ -538,8 +552,9 @@ try {
     Assert-True ($perUserEntries[0].DisplayVersion -eq "0.1.0") "Expected DisplayVersion 0.1.0, got $($perUserEntries[0].DisplayVersion)"
     Assert-True ($perUserEntries[0].Publisher -eq "RDPDeck Contributors") "Unexpected Publisher: $($perUserEntries[0].Publisher)"
     Assert-True (-not [string]::IsNullOrWhiteSpace([string]$perUserEntries[0].UninstallString)) "Missing UninstallString in per-user Installed Apps entry."
-    Assert-True (@(Get-MachineWideRdpDeckEntries).Count -eq $hklmUninstallBefore) "Per-user MSI must NOT create machine-wide HKLM Uninstall or S-1-5-18 entries!"
-    Write-Host "  PASS: Windows Installed Apps registered strictly per-user (SID=$currentUserSid, DisplayVersion=0.1.0; zero machine-wide entries)."
+    Assert-True (@(Get-MachineWideRdpDeckEntries).Count -eq $hklmUninstallBefore) "Per-user MSI must NOT register under per-machine S-1-5-18 or HKLM\SOFTWARE\Classes\Installer\Products!"
+    $hklmUninstCount = @(Get-HklmUninstallRdpDeckEntries).Count
+    Write-Host "  PASS: Windows Installed Apps registered strictly per-user (SID=$currentUserSid, DisplayVersion=0.1.0; zero per-machine S-1-5-18/Classes entries; msiserver HKLM Uninstall mirrors=$hklmUninstCount)."
 
     Assert-True ((Get-FileHash $seedConfigPath -Algorithm SHA256).Hash -eq $seedConfigHash) "config.json altered during install!"
     Assert-True ((Get-FileHash $seedBackupPath -Algorithm SHA256).Hash -eq $seedBackupHash) "RDC backup altered during install!"
@@ -775,7 +790,8 @@ try {
     $rdpDeckTasks = @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -match 'RDPDeck' -or $_.TaskPath -match 'RDPDeck' })
     Assert-True ($rdpDeckTasks.Count -eq 0) "Unexpected RDPDeck Scheduled Task registered!"
 
-    Assert-True (@(Get-MachineWideRdpDeckEntries).Count -eq $hklmUninstallBefore) "Unexpected machine-wide HKLM Uninstall or S-1-5-18 entry detected!"
+    Assert-True (@(Get-MachineWideRdpDeckEntries).Count -eq $hklmUninstallBefore) "Unexpected per-machine S-1-5-18 or HKLM\SOFTWARE\Classes\Installer entry detected!"
+    Assert-True (@(Get-HklmUninstallRdpDeckEntries).Count -eq 0) "Stale RDPDeck entry remained in HKLM\...\Uninstall after uninstall!"
     Assert-True (-not (Test-Path "HKCU:\Software\RDPDeck\Installer")) "Installer metadata registry key was not cleaned up on uninstall!"
     Write-Host "  PASS: Zero unexpected changes to RDC history, Services, Scheduled Tasks, HKLM, or leftover installer keys."
 
