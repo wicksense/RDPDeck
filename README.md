@@ -6,7 +6,25 @@
 
 ## Screenshots
 
-*Interactive UI screenshots will be added after visual capture on Windows 11 x64 and ARM64 hardware.*
+*Rendered directly from the RDPDeck WPF interface using fictional synthetic connection data via the development-only [RDPDeck.ScreenshotGenerator](tools/RDPDeck.ScreenshotGenerator) harness on Windows CI (`RenderTargetBitmap` @ 192 DPI).*
+
+### Main Dashboard — Light & Dark Modes
+
+| Light Mode (Grid View) | Dark Mode (Grid View) |
+| :---: | :---: |
+| ![RDPDeck Main Dashboard Light Mode](docs/screenshots/01-main-light.png) | ![RDPDeck Main Dashboard Dark Mode](docs/screenshots/02-main-dark.png) |
+
+### Compact List View & Connection Context Menu
+
+| Compact List View | Connection Context Menu |
+| :---: | :---: |
+| ![RDPDeck Compact List View](docs/screenshots/03-compact-list.png) | ![RDPDeck Connection Context Menu](docs/screenshots/04-context-menu.png) |
+
+### Connection Editor, Settings & Windows RDC History Removal
+
+| Edit Connection Dialog | Settings Dialog | Windows RDC History Removal Confirmation |
+| :---: | :---: | :---: |
+| ![Edit Connection Dialog](docs/screenshots/05-connection-editor.png) | ![Settings Dialog](docs/screenshots/06-settings-dialog.png) | ![Confirm Remove from Windows RDC History](docs/screenshots/07-confirm-remove-rdc-history.png) |
 
 ## Features
 
@@ -83,7 +101,12 @@ dotnet test tests/RDPDeck.Windows.Tests/RDPDeck.Windows.Tests.csproj -c Release
 
 # Package native portable ZIPs, verify PE architectures, and generate SHA-256 checksums
 .\scripts\build-packages.ps1 -Rid win-x64   # or -Rid win-arm64, or -Rid all
+
+# Optional (dev-only): regenerate high-DPI PNG screenshots using fictional synthetic data
+dotnet run --project tools/RDPDeck.ScreenshotGenerator/RDPDeck.ScreenshotGenerator.csproj -c Release -- --output artifacts/screenshots --dpi-scale 2.0
 ```
+
+Screenshots can also be regenerated on demand via the manually triggered **Generate Screenshots** GitHub Actions workflow (`.github/workflows/screenshots.yml`), which runs strictly outside production packaging and uploads PNGs as workflow artifacts.
 
 ## Configuration Storage & Portability
 
