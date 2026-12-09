@@ -1,7 +1,8 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Fragment>
-    <!-- Pull in WixUI_Common section (bitmaps, UIText, WixUICostingPopupOptOut) without pulling uica.dll -->
-    <BinaryRef Id="WixUI_Bmp_Banner" />
+    <!-- Pull in WixUI_Common (bitmaps, UIText, WixUICostingPopupOptOut) and WixUI_ErrorProgressText without pulling uica.dll -->
+    <UIRef Id="WixUI_Common" />
+    <UIRef Id="WixUI_ErrorProgressText" />
 
     <UI Id="RDPDeck_InstallUI">
       <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />

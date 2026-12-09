@@ -203,11 +203,11 @@ public static class RdpDeckStdUserRunner
                     Label = new SID_AND_ATTRIBUTES { Sid = pMediumSid, Attributes = SE_GROUP_INTEGRITY }
                 };
                 var labelSize = Marshal.SizeOf<TOKEN_MANDATORY_LABEL>();
-                var pLabel = Marshal.AllocHGlobal(labelSize);
+                var totalLen = labelSize + (int)GetLengthSid(pMediumSid);
+                var pLabel = Marshal.AllocHGlobal(totalLen);
                 try
                 {
                     Marshal.StructureToPtr(label, pLabel, false);
-                    var totalLen = labelSize + (int)GetLengthSid(pMediumSid);
                     if (!SetTokenInformation(hToken, TokenIntegrityLevel, pLabel, totalLen))
                     {
                         CloseHandle(hToken);
@@ -325,6 +325,17 @@ Add-Type -TypeDefinition $nativeHelperCode
 function Assert-True {
     param([bool]$Condition, [string]$Message)
     if (-not $Condition) { throw "ASSERTION FAILED: $Message" }
+}
+
+function Assert-MsiExitZero {
+    param($Result, [string]$Context)
+    if ($Result.ExitCode -ne 0) {
+        Write-Host "  [MSI FAILURE LOG TAIL: $($Result.LogPath)]"
+        if (Test-Path $Result.LogPath) {
+            Get-Content -Path $Result.LogPath -Tail 80 | ForEach-Object { Write-Host "    $_" }
+        }
+        throw "ASSERTION FAILED: $Context (exit code $($Result.ExitCode))."
+    }
 }
 
 function Get-ShortcutInfo {
@@ -463,7 +474,7 @@ try {
     # =========================================================================
     Write-Host "`n==> [Test 1] Default standard-user installation (%LOCALAPPDATA%\Programs\RDPDeck\)..."
     $res1 = Invoke-MsiStdUser -Arguments "/i `"$MsiPath`"" -LogName "01-default-install.log"
-    Assert-True ($res1.ExitCode -eq 0) "Default install failed with code $($res1.ExitCode). See $($res1.LogPath)"
+    Assert-MsiExitZero -Result $res1 -Context "Default install failed"
 
     Verify-InstalledPayloadHashes -Manifest $manifest -InstalledRoot $installDir
 
@@ -505,7 +516,7 @@ try {
     # =========================================================================
     Write-Host "`n==> [Test 3] Testing reinstall / repair as standard user..."
     $resReinstall = Invoke-MsiStdUser -Arguments "/i `"$MsiPath`" REINSTALL=ALL REINSTALLMODE=vomus" -LogName "02-reinstall.log"
-    Assert-True ($resReinstall.ExitCode -eq 0) "Reinstall failed with code $($resReinstall.ExitCode)."
+    Assert-MsiExitZero -Result $resReinstall -Context "Reinstall failed"
     Verify-InstalledPayloadHashes -Manifest $manifest -InstalledRoot $installDir
     Assert-True ((Get-FileHash $seedConfigPath -Algorithm SHA256).Hash -eq $seedConfigHash) "config.json altered during reinstall!"
     Assert-True ((Get-FileHash $seedBackupPath -Algorithm SHA256).Hash -eq $seedBackupHash) "RDC backup altered during reinstall!"
@@ -526,7 +537,7 @@ try {
     $upgradeMsi011 = Join-Path $upgradeOutDir "RDPDeck-$Rid-0.1.1-test.msi"
 
     $resUpgrade = Invoke-MsiStdUser -Arguments "/i `"$upgradeMsi011`"" -LogName "03-upgrade-0.1.1.log"
-    Assert-True ($resUpgrade.ExitCode -eq 0) "MajorUpgrade 0.1.0 -> 0.1.1 failed with code $($resUpgrade.ExitCode)."
+    Assert-MsiExitZero -Result $resUpgrade -Context "MajorUpgrade 0.1.0 -> 0.1.1 failed"
     $hkcuAfterUpgrade = @(Get-RdpDeckUninstallEntries $hkcuUninstallPath)
     Assert-True ($hkcuAfterUpgrade.Count -eq 1) "Expected 1 Installed Apps entry after upgrade, found $($hkcuAfterUpgrade.Count)"
     Assert-True ($hkcuAfterUpgrade[0].DisplayVersion -eq "0.1.1") "Expected DisplayVersion 0.1.1 after upgrade, got $($hkcuAfterUpgrade[0].DisplayVersion)"
@@ -541,7 +552,7 @@ try {
     # =========================================================================
     Write-Host "`n==> [Test 5] Testing uninstallation and data/portable preservation..."
     $resUninst1 = Invoke-MsiStdUser -Arguments "/x `"$upgradeMsi011`"" -LogName "04-uninstall-default.log"
-    Assert-True ($resUninst1.ExitCode -eq 0) "Uninstall failed with code $($resUninst1.ExitCode)."
+    Assert-MsiExitZero -Result $resUninst1 -Context "Uninstall failed"
     Assert-True (-not (Test-Path $installDir)) "Install folder was not removed on uninstall: $installDir"
     Assert-True (-not (Test-Path $startMenuLnk)) "Start Menu shortcut was not removed on uninstall."
     Assert-True (@(Get-RdpDeckUninstallEntries $hkcuUninstallPath).Count -eq 0) "Installed Apps entry remained after uninstall."
@@ -558,7 +569,7 @@ try {
     Remove-ItemProperty -Path $runKeyPath -Name "RDPDeck" -ErrorAction SilentlyContinue
 
     $resOpt = Invoke-MsiStdUser -Arguments "/i `"$MsiPath`" INSTALL_DESKTOP_SHORTCUT=1 INSTALL_STARTUP=1" -LogName "05-install-options.log"
-    Assert-True ($resOpt.ExitCode -eq 0) "Optional features install failed with code $($resOpt.ExitCode)."
+    Assert-MsiExitZero -Result $resOpt -Context "Optional features install failed"
     Assert-True (Test-Path $desktopLnk -PathType Leaf) "Optional Desktop shortcut not created."
     $dtSc = Get-ShortcutInfo $desktopLnk
     Assert-True ($dtSc.TargetPath -ieq (Join-Path $installDir "RDPDeck.exe")) "Desktop shortcut target mismatch: $($dtSc.TargetPath)"
@@ -568,13 +579,13 @@ try {
 
     # Upgrade 0.1.0 -> 0.1.1 without passing option flags — must preserve both Desktop shortcut & Startup
     $resOptUpgrade = Invoke-MsiStdUser -Arguments "/i `"$upgradeMsi011`"" -LogName "06-upgrade-options.log"
-    Assert-True ($resOptUpgrade.ExitCode -eq 0) "Upgrade with options failed with code $($resOptUpgrade.ExitCode)."
+    Assert-MsiExitZero -Result $resOptUpgrade -Context "Upgrade with options failed"
     Assert-True (Test-Path $desktopLnk -PathType Leaf) "Desktop shortcut was lost across upgrade!"
     Assert-True ((Get-StartupRunValue) -ieq $expectedRun) "Startup registration was lost across upgrade!"
     Write-Host "  PASS: Desktop shortcut & Startup registration preserved across MajorUpgrade."
 
     $resOptUninst = Invoke-MsiStdUser -Arguments "/x `"$upgradeMsi011`"" -LogName "07-uninstall-options.log"
-    Assert-True ($resOptUninst.ExitCode -eq 0) "Uninstall with options failed with code $($resOptUninst.ExitCode)."
+    Assert-MsiExitZero -Result $resOptUninst -Context "Uninstall with options failed"
     Assert-True (-not (Test-Path $desktopLnk)) "Desktop shortcut was not removed on uninstall!"
     Assert-True (-not (Test-Path $startMenuLnk)) "Start Menu shortcut was not removed on uninstall!"
     Assert-True ($null -eq (Get-StartupRunValue)) "Installer-owned HKCU\...\Run\RDPDeck was not removed on uninstall!"
@@ -585,14 +596,14 @@ try {
     # =========================================================================
     Write-Host "`n==> [Test 7] Testing cleanup of app-enabled startup registration on uninstall..."
     $resAppStartInst = Invoke-MsiStdUser -Arguments "/i `"$MsiPath`"" -LogName "08-install-app-startup.log"
-    Assert-True ($resAppStartInst.ExitCode -eq 0) "Install for app-startup test failed."
+    Assert-MsiExitZero -Result $resAppStartInst -Context "Install for app-startup test failed"
     Assert-True ($null -eq (Get-StartupRunValue)) "Startup should be absent after default install."
     # Simulate user toggling 'Launch at Windows sign-in' inside RDPDeck Settings
     Set-ItemProperty -Path $runKeyPath -Name "RDPDeck" -Value $expectedRun -Type String
     Assert-True ((Get-StartupRunValue) -ieq $expectedRun) "Could not seed simulated app-enabled Run value."
 
     $resAppStartUninst = Invoke-MsiStdUser -Arguments "/x `"$MsiPath`"" -LogName "09-uninstall-app-startup.log"
-    Assert-True ($resAppStartUninst.ExitCode -eq 0) "Uninstall for app-startup test failed."
+    Assert-MsiExitZero -Result $resAppStartUninst -Context "Uninstall for app-startup test failed"
     Assert-True ($null -eq (Get-StartupRunValue)) "App-enabled HKCU\...\Run\RDPDeck pointing to uninstalled exe was NOT cleaned up!"
     Write-Host "  PASS: Applicable app-enabled startup registration cleaned up on uninstall."
 
