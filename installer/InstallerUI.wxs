@@ -23,7 +23,7 @@
       <DialogRef Id="UserExit" />
 
       <DialogRef Id="WelcomeDlg" />
-      <DialogRef Id="LicenseAgreementDlg" />
+      <DialogRef Id="CustomLicenseDlg" />
       <DialogRef Id="CustomInstallDirDlg" />
       <DialogRef Id="VerifyReadyDlg" />
       <DialogRef Id="MaintenanceWelcomeDlg" />
@@ -31,15 +31,15 @@
       <DialogRef Id="ExitDialog" />
 
       <!-- Welcome -> License / Patch VerifyReady -->
-      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="LicenseAgreementDlg" Condition="NOT Installed" Order="1" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="CustomLicenseDlg" Condition="NOT Installed" Order="1" />
       <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed AND PATCH" Order="2" />
 
       <!-- License -> Welcome / CustomInstallDirDlg -->
-      <Publish Dialog="LicenseAgreementDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="1" />
-      <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="CustomInstallDirDlg" Condition="LicenseAccepted = &quot;1&quot;" Order="1" />
+      <Publish Dialog="CustomLicenseDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="1" />
+      <Publish Dialog="CustomLicenseDlg" Control="Next" Event="NewDialog" Value="CustomInstallDirDlg" Condition="LicenseAccepted = &quot;1&quot;" Order="1" />
 
       <!-- CustomInstallDirDlg -> License / Browse / VerifyReady -->
-      <Publish Dialog="CustomInstallDirDlg" Control="Back" Event="NewDialog" Value="LicenseAgreementDlg" Order="1" />
+      <Publish Dialog="CustomInstallDirDlg" Control="Back" Event="NewDialog" Value="CustomLicenseDlg" Order="1" />
       <Publish Dialog="CustomInstallDirDlg" Control="Next" Event="SetTargetPath" Value="[WIXUI_INSTALLDIR]" Order="1" />
       <Publish Dialog="CustomInstallDirDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="2" />
       <Publish Dialog="CustomInstallDirDlg" Control="ChangeFolder" Property="_BrowseProperty" Value="[WIXUI_INSTALLDIR]" Order="1" />

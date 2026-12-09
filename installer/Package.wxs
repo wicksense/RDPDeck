@@ -194,7 +194,7 @@
       <Shortcut Id="StartMenuShortcut"
                 Name="RDPDeck"
                 Description="Lightweight Windows Remote Desktop Connection organizer and launcher"
-                Target="[#RDPDeckExe]"
+                Target="[INSTALLFOLDER]RDPDeck.exe"
                 WorkingDirectory="INSTALLFOLDER"
                 Icon="RDPDeckIcon"
                 Advertise="no" />
@@ -214,7 +214,7 @@
       <Shortcut Id="DesktopShortcut"
                 Name="RDPDeck"
                 Description="Lightweight Windows Remote Desktop Connection organizer and launcher"
-                Target="[#RDPDeckExe]"
+                Target="[INSTALLFOLDER]RDPDeck.exe"
                 WorkingDirectory="INSTALLFOLDER"
                 Icon="RDPDeckIcon"
                 Advertise="no" />
@@ -241,7 +241,7 @@
                      Key="Software\Microsoft\Windows\CurrentVersion\Run"
                      Name="RDPDeck"
                      Type="string"
-                     Value="&quot;[#RDPDeckExe]&quot;" />
+                     Value="&quot;[INSTALLFOLDER]RDPDeck.exe&quot;" />
     </Component>
   </Fragment>
 </Wix>
