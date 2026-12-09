@@ -224,7 +224,7 @@ public sealed class WindowsRdcHistoryIntegrationTests : IDisposable
     }
 
     [Fact]
-    public async Task Rdp003_WindowsMruStore_CrossProcessMutexSerializesAndMstscBlocksMutation()
+    public void Rdp003_WindowsMruStore_CrossProcessMutexSerializesAndMstscBlocksMutation()
     {
         using (var defaultKey = Microsoft.Win32.Registry.CurrentUser.CreateSubKey($@"{_isolatedBasePath}\Default"))
         {
@@ -234,23 +234,25 @@ public sealed class WindowsRdcHistoryIntegrationTests : IDisposable
         var mruStore = new WindowsRdcMruRegistryStore(_isolatedBasePath);
         var backupStore = new RdcHistoryBackupStore(Path.Combine(_tempDir, "Backups", "RdcHistory"));
 
-        // 1. Verify cross-process named Mutex blocks a competing thread/instance acquisition
+        // 1. Verify cross-process named Mutex blocks acquisition from a distinct OS thread/instance
+        // (Note: Windows Mutex is thread-reentrant, so use a dedicated Thread rather than Task.Run)
         using (var heldLease = mruStore.AcquireCrossProcessLock(TimeSpan.FromSeconds(2)))
         {
-            var timedOut = await Task.Run(() =>
+            var timedOut = false;
+            var worker = new Thread(() =>
             {
                 try
                 {
                     using var second = mruStore.AcquireCrossProcessLock(TimeSpan.FromMilliseconds(150));
-                    return false;
                 }
                 catch (TimeoutException)
                 {
-                    return true;
+                    timedOut = true;
                 }
             });
-
-            Assert.True(timedOut, "Second named-mutex acquisition should time out while first instance holds the lock.");
+            worker.Start();
+            Assert.True(worker.Join(TimeSpan.FromSeconds(5)));
+            Assert.True(timedOut, "Second named-mutex acquisition from another thread should time out while first holds the lock.");
         }
 
         // 2. Verify running mstsc.exe causes hard refusal without modifying synthetic registry

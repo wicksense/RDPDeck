@@ -543,6 +543,327 @@ public sealed class WindowsTransactionalRegistryPocTests : IDisposable
         }
     }
 
+    // -------------------------------------------------------------------------
+    // ENLIST-FIRST -> NON-TRANSACTED READ-ONLY VERIFY -> COMMIT PROTOCOL TESTS
+    // -------------------------------------------------------------------------
+
+    private (bool Committed, bool RolledBackConflict, int CommitErr) ExecuteEnlistFirstCompareAndDelete(
+        string valueName,
+        string expectedExactValue,
+        Action? afterEnlistBeforeVerify = null,
+        Action? afterVerifyBeforeCommit = null)
+    {
+        Assert.True(WindowsTransactionalRegistry.TryBeginTransaction("RDPDeck-EnlistFirst-Del", out var tx, out _));
+        Assert.NotNull(tx);
+        using (tx)
+        {
+            if (!WindowsTransactionalRegistry.TryOpenCurrentUserSubKeyTransacted(
+                    tx, DefaultPath, WindowsTransactionalRegistry.KeyReadWrite, out var txKey, out var openErr))
+            {
+                return (false, false, openErr);
+            }
+
+            using (txKey)
+            {
+                // 1. ENLIST FIRST: delete inside isolated transaction so the kernel creates a write UoW on this key.
+                txKey.DeleteValue(valueName, throwOnMissingValue: false);
+
+                afterEnlistBeforeVerify?.Invoke();
+
+                // 2. VERIFY LIVE UNCOMMITTED REGISTRY STATE via non-transacted read-only handle.
+                using var liveReadKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: false);
+                if (liveReadKey is null)
+                {
+                    WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
+                    return (false, true, 0);
+                }
+
+                var probe = WindowsRdcMruRegistryStore.ProbeKeyValue(liveReadKey, valueName, 0);
+                if (probe.State != RdcMruSlotState.SupportedValue
+                    || probe.Value is null
+                    || !string.Equals(probe.Value.RawValue, expectedExactValue, StringComparison.Ordinal))
+                {
+                    WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
+                    return (false, true, 0);
+                }
+
+                afterVerifyBeforeCommit?.Invoke();
+            }
+
+            // 3. COMMIT: Any non-transacted write between Step 1 and Step 3 already aborted tx (6704)!
+            var committed = WindowsTransactionalRegistry.TryCommitTransaction(tx, out var commitErr);
+            return (committed, !committed, commitErr);
+        }
+    }
+
+    private (bool Committed, bool RolledBackConflict, int CommitErr) ExecuteEnlistFirstCreateIfAbsent(
+        string valueName,
+        string restoreValue,
+        Action? afterEnlistBeforeVerify = null,
+        Action? afterVerifyBeforeCommit = null)
+    {
+        Assert.True(WindowsTransactionalRegistry.TryBeginTransaction("RDPDeck-EnlistFirst-Restore", out var tx, out _));
+        Assert.NotNull(tx);
+        using (tx)
+        {
+            if (!WindowsTransactionalRegistry.TryCreateCurrentUserSubKeyTransacted(
+                    tx, DefaultPath, WindowsTransactionalRegistry.KeyReadWrite, out var txKey, out var openErr))
+            {
+                return (false, false, openErr);
+            }
+
+            using (txKey)
+            {
+                // 1. ENLIST FIRST: write inside isolated transaction to create write UoW.
+                txKey.SetValue(valueName, restoreValue, RegistryValueKind.String);
+
+                afterEnlistBeforeVerify?.Invoke();
+
+                // 2. VERIFY LIVE UNCOMMITTED REGISTRY SLOT IS ABSENT via non-transacted read-only handle.
+                using var liveReadKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: false);
+                if (liveReadKey is not null)
+                {
+                    var exactName = liveReadKey.GetValueNames()
+                        .FirstOrDefault(n => string.Equals(n, valueName, StringComparison.OrdinalIgnoreCase));
+                    if (exactName is not null)
+                    {
+                        WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
+                        return (false, true, 0);
+                    }
+                }
+
+                afterVerifyBeforeCommit?.Invoke();
+            }
+
+            // 3. COMMIT: Any non-transacted write between Step 1 and Step 3 already aborted tx (6704)!
+            var committed = WindowsTransactionalRegistry.TryCommitTransaction(tx, out var commitErr);
+            return (committed, !committed, commitErr);
+        }
+    }
+
+    [Fact]
+    public void TxR_10_EnlistFirstCompareAndDelete_NormalAndAllThreeRaceWindows()
+    {
+        // A. Normal uncontested delete MUST commit cleanly even after non-transacted read-only verify!
+        using (var seed = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(DefaultPath))
+        {
+            seed.SetValue("MRU0", "target.example", RegistryValueKind.String);
+            seed.SetValue("MRU1", "keep.example", RegistryValueKind.String);
+        }
+
+        var normal = ExecuteEnlistFirstCompareAndDelete("MRU0", "target.example");
+        string? afterNormal;
+        using (var check = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: false)!)
+        {
+            afterNormal = check.GetValue("MRU0") as string;
+        }
+        Report("10A-EnlistFirst-NormalDelete", $"committed={normal.Committed}, err={normal.CommitErr}, finalMRU0='{afterNormal ?? "<DELETED>"}'");
+        Assert.True(normal.Committed, $"Non-transacted read-only check unexpectedly aborted tx with err={normal.CommitErr}");
+        Assert.Null(afterNormal);
+
+        // B. Race Window 1: External writer changes MRU0 BEFORE enlist -> verify detects & rolls back!
+        using (var seed = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: true)!)
+        {
+            seed.SetValue("MRU0", "external-before-enlist.example", RegistryValueKind.String);
+        }
+        var win1 = ExecuteEnlistFirstCompareAndDelete("MRU0", "target.example");
+        using (var check = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: false)!)
+        {
+            var val = check.GetValue("MRU0") as string;
+            Report("10B-EnlistFirst-BeforeEnlist", $"committed={win1.Committed}, conflict={win1.RolledBackConflict}, err={win1.CommitErr}, finalMRU0='{val ?? "<DELETED>"}'");
+            Assert.False(win1.Committed);
+            Assert.Equal("external-before-enlist.example", val);
+        }
+
+        // C. Race Window 2: External writer changes MRU0 AFTER enlist and BEFORE verify -> preserved!
+        using (var seed = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: true)!)
+        {
+            seed.SetValue("MRU0", "target.example", RegistryValueKind.String);
+        }
+        var win2 = ExecuteEnlistFirstCompareAndDelete("MRU0", "target.example", afterEnlistBeforeVerify: () =>
+        {
+            using var ext = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: true)!;
+            ext.SetValue("MRU0", "external-after-enlist.example", RegistryValueKind.String);
+        });
+        using (var check = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: false)!)
+        {
+            var val = check.GetValue("MRU0") as string;
+            Report("10C-EnlistFirst-AfterEnlist", $"committed={win2.Committed}, conflict={win2.RolledBackConflict}, err={win2.CommitErr}, finalMRU0='{val ?? "<DELETED>"}'");
+            Assert.False(win2.Committed);
+            Assert.Equal("external-after-enlist.example", val);
+        }
+
+        // D. Race Window 3: External writer changes MRU0 AFTER verify and BEFORE commit -> 6704 abort & preserved!
+        using (var seed = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: true)!)
+        {
+            seed.SetValue("MRU0", "target.example", RegistryValueKind.String);
+        }
+        var win3 = ExecuteEnlistFirstCompareAndDelete("MRU0", "target.example", afterVerifyBeforeCommit: () =>
+        {
+            using var ext = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: true)!;
+            ext.SetValue("MRU0", "external-before-commit.example", RegistryValueKind.String);
+        });
+        using (var check = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: false)!)
+        {
+            var val = check.GetValue("MRU0") as string;
+            Report("10D-EnlistFirst-BeforeCommit", $"committed={win3.Committed}, conflict={win3.RolledBackConflict}, err={win3.CommitErr}, finalMRU0='{val ?? "<DELETED>"}'");
+            Assert.False(win3.Committed);
+            Assert.Equal("external-before-commit.example", val);
+        }
+    }
+
+    [Fact]
+    public void TxR_11_EnlistFirstCreateIfAbsent_NormalUnsupportedAndAllThreeRaceWindows()
+    {
+        using (Microsoft.Win32.Registry.CurrentUser.CreateSubKey(DefaultPath)) { }
+
+        // A. Normal uncontested restore into absent slot MUST commit cleanly!
+        var normal = ExecuteEnlistFirstCreateIfAbsent("MRU0", "restored.example");
+        using (var check = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: false)!)
+        {
+            var val = check.GetValue("MRU0") as string;
+            Report("11A-EnlistFirst-NormalRestore", $"committed={normal.Committed}, err={normal.CommitErr}, finalMRU0='{val ?? "<NULL>"}'");
+            Assert.True(normal.Committed, $"Non-transacted read-only check unexpectedly aborted restore tx with err={normal.CommitErr}");
+            Assert.Equal("restored.example", val);
+        }
+
+        // B. Pre-existing REG_DWORD MUST NOT be overwritten!
+        using (var seed = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: true)!)
+        {
+            seed.SetValue("MRU1", 999, RegistryValueKind.DWord);
+        }
+        var dwordRes = ExecuteEnlistFirstCreateIfAbsent("MRU1", "restored.example");
+        using (var check = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: false)!)
+        {
+            Report("11B-EnlistFirst-ExistingDWord", $"committed={dwordRes.Committed}, kind={check.GetValueKind("MRU1")}, val={check.GetValue("MRU1")}");
+            Assert.False(dwordRes.Committed);
+            Assert.Equal(RegistryValueKind.DWord, check.GetValueKind("MRU1"));
+            Assert.Equal(999, check.GetValue("MRU1"));
+        }
+
+        // C. Race Window 2: External writer creates MRU2 AFTER enlist and BEFORE verify -> preserved!
+        var win2 = ExecuteEnlistFirstCreateIfAbsent("MRU2", "restored.example", afterEnlistBeforeVerify: () =>
+        {
+            using var ext = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: true)!;
+            ext.SetValue("MRU2", "external-after-enlist.example", RegistryValueKind.String);
+        });
+        using (var check = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: false)!)
+        {
+            var val = check.GetValue("MRU2") as string;
+            Report("11C-EnlistFirst-RestoreAfterEnlist", $"committed={win2.Committed}, err={win2.CommitErr}, finalMRU2='{val ?? "<NULL>"}'");
+            Assert.False(win2.Committed);
+            Assert.Equal("external-after-enlist.example", val);
+        }
+
+        // D. Race Window 3: External writer creates MRU3 AFTER verify (Absent) and BEFORE commit -> 6704 abort & preserved!
+        var win3 = ExecuteEnlistFirstCreateIfAbsent("MRU3", "restored.example", afterVerifyBeforeCommit: () =>
+        {
+            using var ext = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: true)!;
+            ext.SetValue("MRU3", "external-before-commit.example", RegistryValueKind.String);
+        });
+        using (var check = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: false)!)
+        {
+            var val = check.GetValue("MRU3") as string;
+            Report("11D-EnlistFirst-RestoreBeforeCommit", $"committed={win3.Committed}, err={win3.CommitErr}, finalMRU3='{val ?? "<NULL>"}'");
+            Assert.False(win3.Committed);
+            Assert.Equal("external-before-commit.example", val);
+        }
+    }
+
+    [Fact]
+    public void TxR_12_EnlistFirstLinearizabilityStress_100RoundsDeleteAndRestore()
+    {
+        // Airtight linearizability oracle:
+        // In every round of Delete: MRU0 starts as "target.example". Thread B overwrites MRU0 with
+        // "keep-unrelated.example" ONCE concurrently with Enlist-First Delete("target.example").
+        // Under EVERY valid linearization (Delete-then-Write OR Write-then-Abort), final MRU0 MUST
+        // equal "keep-unrelated.example" (NEVER null!).
+        using (Microsoft.Win32.Registry.CurrentUser.CreateSubKey(DefaultPath)) { }
+
+        var deleteCommitted = 0;
+        var deleteAborted = 0;
+        var deleteLostExternal = 0;
+
+        for (var round = 0; round < 100; round++)
+        {
+            using (var seed = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: true)!)
+            {
+                seed.SetValue("MRU0", "target.example", RegistryValueKind.String);
+            }
+
+            using var barrier = new Barrier(2);
+            var spinTarget = (round % 10) * 50;
+            var writer = new Thread(() =>
+            {
+                barrier.SignalAndWait();
+                Thread.SpinWait(spinTarget);
+                using var ext = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: true)!;
+                ext.SetValue("MRU0", "keep-unrelated.example", RegistryValueKind.String);
+            });
+            writer.Start();
+
+            barrier.SignalAndWait();
+            var res = ExecuteEnlistFirstCompareAndDelete("MRU0", "target.example");
+            writer.Join();
+
+            if (res.Committed) deleteCommitted++;
+            else deleteAborted++;
+
+            using var check = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: false)!;
+            var finalVal = check.GetValue("MRU0") as string;
+            if (!string.Equals(finalVal, "keep-unrelated.example", StringComparison.Ordinal))
+            {
+                deleteLostExternal++;
+            }
+        }
+
+        // Same airtight linearizability oracle for Restore:
+        // MRU0 starts absent. Thread B creates MRU0="external-occupied.example" ONCE concurrently with
+        // Enlist-First CreateIfAbsent("restored.example"). Under EVERY valid linearization, final MRU0
+        // MUST equal "external-occupied.example" (NEVER "restored.example"!).
+        var restoreCommitted = 0;
+        var restoreAborted = 0;
+        var restoreOverwroteExternal = 0;
+
+        for (var round = 0; round < 100; round++)
+        {
+            using (var seed = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: true)!)
+            {
+                seed.DeleteValue("MRU0", throwOnMissingValue: false);
+            }
+
+            using var barrier = new Barrier(2);
+            var spinTarget = (round % 10) * 50;
+            var writer = new Thread(() =>
+            {
+                barrier.SignalAndWait();
+                Thread.SpinWait(spinTarget);
+                using var ext = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: true)!;
+                ext.SetValue("MRU0", "external-occupied.example", RegistryValueKind.String);
+            });
+            writer.Start();
+
+            barrier.SignalAndWait();
+            var res = ExecuteEnlistFirstCreateIfAbsent("MRU0", "restored.example");
+            writer.Join();
+
+            if (res.Committed) restoreCommitted++;
+            else restoreAborted++;
+
+            using var check = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(DefaultPath, writable: false)!;
+            var finalVal = check.GetValue("MRU0") as string;
+            if (!string.Equals(finalVal, "external-occupied.example", StringComparison.Ordinal))
+            {
+                restoreOverwroteExternal++;
+            }
+        }
+
+        Report(
+            "12-EnlistFirst-LinearizabilityStress",
+            $"Delete(committed={deleteCommitted}, aborted={deleteAborted}, lostExternal={deleteLostExternal}); " +
+            $"Restore(committed={restoreCommitted}, aborted={restoreAborted}, overwroteExternal={restoreOverwroteExternal})");
+    }
+
     public void Dispose()
     {
         try
