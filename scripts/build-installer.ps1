@@ -298,14 +298,170 @@ try {
     Copy-Item -Path $builtMsi.FullName -Destination $finalMsiPath -Force
     Write-Host "==> Built MSI: $finalMsiPath ($([math]::Round((Get-Item $finalMsiPath).Length / 1MB, 2)) MB)"
 
-    # 6. Static MSI database security & architecture audit via Windows Installer COM
+    # 6. Static MSI database security & architecture audit via native msi.dll APIs
     Write-Host "==> Auditing built MSI database metadata and tables..."
-    $installer = New-Object -ComObject WindowsInstaller.Installer
-    $db = $installer.OpenDatabase($finalMsiPath, 0) # msiOpenDatabaseModeReadOnly
+    if (-not ("RdpDeckMsiAuditor" -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public sealed class RdpDeckMsiAuditor : IDisposable
+{
+    private const uint ERROR_SUCCESS = 0;
+    private const uint ERROR_MORE_DATA = 234;
+    private const uint ERROR_NO_MORE_ITEMS = 259;
+
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    private static extern uint MsiOpenDatabaseW(string szDatabasePath, IntPtr szPersist, out uint phDatabase);
+
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    private static extern uint MsiGetSummaryInformationW(uint hDatabase, string szDatabasePath, uint uiUpdateCount, out uint phSummaryInfo);
+
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    private static extern uint MsiSummaryInfoGetPropertyW(uint hSummaryInfo, uint uiProperty, out uint puiDataType, out int piValue, out long pftValue, StringBuilder szValueBuf, ref uint pcchValueBuf);
+
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    private static extern uint MsiDatabaseOpenViewW(uint hDatabase, string szQuery, out uint phView);
+
+    [DllImport("msi.dll")]
+    private static extern uint MsiViewExecute(uint hView, uint hRecord);
+
+    [DllImport("msi.dll")]
+    private static extern uint MsiViewFetch(uint hView, out uint phRecord);
+
+    [DllImport("msi.dll")]
+    private static extern uint MsiRecordGetFieldCount(uint hRecord);
+
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    private static extern uint MsiRecordGetStringW(uint hRecord, uint iField, StringBuilder szValueBuf, ref uint pcchValueBuf);
+
+    [DllImport("msi.dll")]
+    private static extern uint MsiCloseHandle(uint hAny);
+
+    private uint _hDb;
+
+    public RdpDeckMsiAuditor(string msiPath)
+    {
+        uint rc = MsiOpenDatabaseW(msiPath, IntPtr.Zero, out _hDb);
+        if (rc != ERROR_SUCCESS)
+            throw new InvalidOperationException("MsiOpenDatabaseW failed with error " + rc);
+    }
+
+    public string GetSummaryString(uint propId)
+    {
+        uint rc = MsiGetSummaryInformationW(_hDb, null, 0, out uint hSum);
+        if (rc != ERROR_SUCCESS)
+            throw new InvalidOperationException("MsiGetSummaryInformationW failed with error " + rc);
+        try
+        {
+            uint len = 512;
+            var sb = new StringBuilder((int)len);
+            rc = MsiSummaryInfoGetPropertyW(hSum, propId, out _, out _, out _, sb, ref len);
+            if (rc == ERROR_MORE_DATA)
+            {
+                len += 1;
+                sb = new StringBuilder((int)len);
+                rc = MsiSummaryInfoGetPropertyW(hSum, propId, out _, out _, out _, sb, ref len);
+            }
+            if (rc != ERROR_SUCCESS)
+                throw new InvalidOperationException("MsiSummaryInfoGetPropertyW(" + propId + ") failed with error " + rc);
+            return sb.ToString();
+        }
+        finally
+        {
+            MsiCloseHandle(hSum);
+        }
+    }
+
+    public int GetSummaryInt(uint propId)
+    {
+        uint rc = MsiGetSummaryInformationW(_hDb, null, 0, out uint hSum);
+        if (rc != ERROR_SUCCESS)
+            throw new InvalidOperationException("MsiGetSummaryInformationW failed with error " + rc);
+        try
+        {
+            uint len = 0;
+            rc = MsiSummaryInfoGetPropertyW(hSum, propId, out _, out int val, out _, null, ref len);
+            if (rc != ERROR_SUCCESS)
+                throw new InvalidOperationException("MsiSummaryInfoGetPropertyW(" + propId + ") failed with error " + rc);
+            return val;
+        }
+        finally
+        {
+            MsiCloseHandle(hSum);
+        }
+    }
+
+    public string[][] Query(string sql)
+    {
+        var rows = new List<string[]>();
+        uint rc = MsiDatabaseOpenViewW(_hDb, sql, out uint hView);
+        if (rc != ERROR_SUCCESS)
+            throw new InvalidOperationException("MsiDatabaseOpenViewW failed (" + rc + ") for SQL: " + sql);
+        try
+        {
+            rc = MsiViewExecute(hView, 0);
+            if (rc != ERROR_SUCCESS)
+                throw new InvalidOperationException("MsiViewExecute failed (" + rc + ") for SQL: " + sql);
+
+            while (true)
+            {
+                rc = MsiViewFetch(hView, out uint hRec);
+                if (rc == ERROR_NO_MORE_ITEMS) break;
+                if (rc != ERROR_SUCCESS)
+                    throw new InvalidOperationException("MsiViewFetch failed (" + rc + ") for SQL: " + sql);
+                try
+                {
+                    uint count = MsiRecordGetFieldCount(hRec);
+                    var vals = new string[count];
+                    for (uint i = 1; i <= count; i++)
+                    {
+                        uint len = 256;
+                        var sb = new StringBuilder((int)len);
+                        uint grc = MsiRecordGetStringW(hRec, i, sb, ref len);
+                        if (grc == ERROR_MORE_DATA)
+                        {
+                            len += 1;
+                            sb = new StringBuilder((int)len);
+                            grc = MsiRecordGetStringW(hRec, i, sb, ref len);
+                        }
+                        if (grc != ERROR_SUCCESS)
+                            throw new InvalidOperationException("MsiRecordGetStringW failed (" + grc + ")");
+                        vals[i - 1] = sb.ToString();
+                    }
+                    rows.Add(vals);
+                }
+                finally
+                {
+                    MsiCloseHandle(hRec);
+                }
+            }
+        }
+        finally
+        {
+            MsiCloseHandle(hView);
+        }
+        return rows.ToArray();
+    }
+
+    public void Dispose()
+    {
+        if (_hDb != 0)
+        {
+            MsiCloseHandle(_hDb);
+            _hDb = 0;
+        }
+    }
+}
+'@
+    }
+
+    $auditor = [RdpDeckMsiAuditor]::new($finalMsiPath)
     try {
-        $sumInfo = $db.SummaryInformation(0)
-        $template = [string]$sumInfo.Property(7)   # PID_TEMPLATE
-        $wordCount = [int]$sumInfo.Property(15)    # PID_WORDCOUNT
+        $template = $auditor.GetSummaryString(7)   # PID_TEMPLATE
+        $wordCount = $auditor.GetSummaryInt(15)    # PID_WORDCOUNT
         Write-Host "    MSI SummaryInformation Template : $template"
         Write-Host "    MSI SummaryInformation WordCount: $wordCount (NoElevationBit=$((($wordCount -band 8) -ne 0)))"
 
@@ -316,48 +472,11 @@ try {
             throw "MSI does not have UAC no-elevation flag (WordCount bit 8) set; per-user standard installation requires bit 8."
         }
 
-        function Invoke-MsiQuery {
-            param([string]$Sql)
-            $rows = New-Object System.Collections.Generic.List[object[]]
-            $view = $db.OpenView($Sql)
-            try {
-                $view.Execute()
-                while ($true) {
-                    $rec = $view.Fetch()
-                    if ($null -eq $rec) { break }
-                    try {
-                        $fieldCount = [int]$rec.GetType().InvokeMember(
-                            "FieldCount",
-                            [System.Reflection.BindingFlags]::GetProperty,
-                            $null,
-                            $rec,
-                            $null)
-                        $vals = New-Object object[] $fieldCount
-                        for ($i = 1; $i -le $fieldCount; $i++) {
-                            $vals[$i - 1] = [string]$rec.GetType().InvokeMember(
-                                "StringData",
-                                [System.Reflection.BindingFlags]::GetProperty,
-                                $null,
-                                $rec,
-                                @([int]$i))
-                        }
-                        $rows.Add($vals)
-                    }
-                    finally {
-                        [System.Runtime.InteropServices.Marshal]::ReleaseComObject($rec) | Out-Null
-                    }
-                }
-            }
-            finally {
-                $view.Close()
-                [System.Runtime.InteropServices.Marshal]::ReleaseComObject($view) | Out-Null
-            }
-            return ,$rows
-        }
-
         $props = @{}
-        foreach ($r in (Invoke-MsiQuery 'SELECT `Property`, `Value` FROM `Property`')) {
-            $props[[string]$r[0]] = [string]$r[1]
+        $propRows = $auditor.Query('SELECT `Property`, `Value` FROM `Property`')
+        for ($idx = 0; $idx -lt $propRows.Length; $idx++) {
+            $row = $propRows[$idx]
+            $props[$row[0]] = $row[1]
         }
 
         if ($props.ContainsKey("ALLUSERS")) {
@@ -372,27 +491,30 @@ try {
         Write-Host "    UpgradeCode=$($props['UpgradeCode']), ProductVersion=$($props['ProductVersion']), ALLUSERS=<absent>"
 
         # Assert ZERO HKLM registry writes (Root=2)
-        $hklmRows = @(Invoke-MsiQuery 'SELECT `Registry`, `Root`, `Key`, `Name` FROM `Registry` WHERE `Root` = 2')
-        if ($hklmRows.Count -gt 0) {
-            throw "Per-user MSI contains $($hklmRows.Count) HKLM registry write(s)!"
+        $hklmRows = $auditor.Query('SELECT `Registry`, `Root`, `Key`, `Name` FROM `Registry` WHERE `Root` = 2')
+        if ($hklmRows.Length -gt 0) {
+            throw "Per-user MSI contains $($hklmRows.Length) HKLM registry write(s)!"
         }
         Write-Host "    PASS: Zero HKLM rows in Registry table (all writes strictly HKCU)."
 
         # Audit Binary table: ensure zero embedded DLL or EXE custom action binaries
-        $binaryRows = @(Invoke-MsiQuery 'SELECT `Name` FROM `Binary`')
-        $binaryNames = @($binaryRows | ForEach-Object { [string]$_[0] })
-        Write-Host "    Binary table entries ($($binaryNames.Count)): $($binaryNames -join ', ')"
-        foreach ($bName in $binaryNames) {
+        $binaryRows = $auditor.Query('SELECT `Name` FROM `Binary`')
+        $binaryNames = New-Object System.Collections.Generic.List[string]
+        for ($idx = 0; $idx -lt $binaryRows.Length; $idx++) {
+            $bName = $binaryRows[$idx][0]
+            $binaryNames.Add($bName)
             if ($bName -match '(?i)(\.dll|\.exe|Wix4UtilCA|WixUIValidatePath|uica)') {
                 throw "Unexpected executable/DLL binary found in MSI Binary table: $bName"
             }
         }
+        Write-Host "    Binary table entries ($($binaryNames.Count)): $($binaryNames -join ', ')"
         Write-Host "    PASS: Zero custom-action DLLs/EXEs in Binary table."
 
         # Audit CustomAction table
-        $caRows = @(Invoke-MsiQuery 'SELECT `Action`, `Type`, `Source`, `Target` FROM `CustomAction`')
-        Write-Host "    CustomAction table ($($caRows.Count) entries):"
-        foreach ($ca in $caRows) {
+        $caRows = $auditor.Query('SELECT `Action`, `Type`, `Source`, `Target` FROM `CustomAction`')
+        Write-Host "    CustomAction table ($($caRows.Length) entries):"
+        for ($idx = 0; $idx -lt $caRows.Length; $idx++) {
+            $ca = $caRows[$idx]
             Write-Host "      - Action=$($ca[0]) Type=$($ca[1]) Source=$($ca[2]) Target=$($ca[3])"
             $baseType = ([int]$ca[1]) -band 0x3F
             if ($baseType -in @(1, 2, 5, 6, 17, 21, 22, 37, 38, 53, 54)) {
@@ -402,8 +524,7 @@ try {
         Write-Host "    PASS: CustomAction table audited cleanly (zero DLL or script custom actions)."
     }
     finally {
-        [System.Runtime.InteropServices.Marshal]::ReleaseComObject($db) | Out-Null
-        [System.Runtime.InteropServices.Marshal]::ReleaseComObject($installer) | Out-Null
+        $auditor.Dispose()
     }
 
     # 7. Generate SHA-256 checksum

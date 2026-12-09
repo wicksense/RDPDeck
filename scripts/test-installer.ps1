@@ -365,7 +365,7 @@ function Get-RdpDeckUninstallEntries {
             }
         }
     }
-    return ,$matches
+    return $matches
 }
 
 function Get-RegistryTreeSnapshot {
