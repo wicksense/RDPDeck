@@ -1,0 +1,715 @@
+<Window x:Class="RDPDeck.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:coreModels="clr-namespace:RDPDeck.Core.Models;assembly=RDPDeck.Core"
+        xmlns:vm="clr-namespace:RDPDeck.ViewModels"
+        Title="RDPDeck"
+        Width="1040"
+        Height="700"
+        MinWidth="680"
+        MinHeight="460"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource AppBackgroundBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
+        FontFamily="Segoe UI Variable Text, Segoe UI, sans-serif"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True"
+        TextOptions.TextFormattingMode="Ideal"
+        PreviewKeyDown="OnWindowPreviewKeyDown"
+        StateChanged="OnWindowStateChanged"
+        Closing="OnWindowClosing"
+        SourceInitialized="OnWindowSourceInitialized">
+
+    <Window.Resources>
+        <!-- Reusable Context Menu for Tiles and Compact List Rows -->
+        <ContextMenu x:Key="ConnectionContextMenu" Opened="OnTileContextMenuOpened">
+            <MenuItem Header="Connect"
+                      FontWeight="SemiBold"
+                      Click="OnContextConnectClick" />
+            <MenuItem Header="Edit..."
+                      Click="OnContextEditClick" />
+            <Separator />
+            <MenuItem Header="{Binding FavoriteMenuLabel}"
+                      Click="OnContextToggleFavoriteClick" />
+            <MenuItem Header="Move to Group" Tag="MoveToGroupRoot" />
+            <MenuItem Header="Move Up" Click="OnContextMoveUpClick" />
+            <MenuItem Header="Move Down" Click="OnContextMoveDownClick" />
+            <Separator />
+            <MenuItem Header="Duplicate Connection" Click="OnContextDuplicateClick" />
+            <MenuItem Header="Copy Endpoint" Click="OnContextCopyEndpointClick" />
+            <Separator />
+            <MenuItem Header="{Binding RemoveMenuLabel}" Click="OnContextRemoveOrHideClick" />
+        </ContextMenu>
+
+        <!-- Grid Tile Template -->
+        <DataTemplate x:Key="ConnectionTileTemplate" DataType="{x:Type vm:ConnectionTileViewModel}">
+            <Button Style="{StaticResource ConnectionTileButtonStyle}"
+                    Width="{Binding DataContext.TileWidth, RelativeSource={RelativeSource AncestorType=Window}}"
+                    MinHeight="{Binding DataContext.TileMinHeight, RelativeSource={RelativeSource AncestorType=Window}}"
+                    Margin="0,0,12,12"
+                    Command="{Binding DataContext.LaunchCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                    CommandParameter="{Binding}"
+                    ContextMenu="{StaticResource ConnectionContextMenu}"
+                    AutomationProperties.Name="{Binding AccessibleName}"
+                    AutomationProperties.HelpText="Click or press Enter to launch Microsoft Remote Desktop Connection">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Row 0: Icon + Title + Favorite Button -->
+                    <Grid Grid.Row="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Icon Container -->
+                        <Border Grid.Column="0"
+                                Width="34"
+                                Height="34"
+                                CornerRadius="7"
+                                Background="{DynamicResource AccentSubtleBrush}"
+                                Margin="0,0,10,0"
+                                VerticalAlignment="Center">
+                            <Grid>
+                                <Path Data="{Binding BuiltInIconGeometry}"
+                                      Fill="{DynamicResource AccentBrush}"
+                                      Width="18"
+                                      Height="18"
+                                      Stretch="Uniform"
+                                      HorizontalAlignment="Center"
+                                      VerticalAlignment="Center"
+                                      Visibility="{Binding HasCustomIcon, Converter={StaticResource BoolToVisibility}, ConverterParameter=Invert}" />
+                                <Image Source="{Binding CustomIconImage}"
+                                       Width="22"
+                                       Height="22"
+                                       Stretch="Uniform"
+                                       RenderOptions.BitmapScalingMode="HighQuality"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       Visibility="{Binding HasCustomIcon, Converter={StaticResource BoolToVisibility}}" />
+                            </Grid>
+                        </Border>
+
+                        <!-- Friendly Name + Endpoint -->
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,6,0">
+                            <TextBlock Text="{Binding FriendlyName}"
+                                       FontSize="14"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                       TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding FriendlyName}" />
+                            <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                                <TextBlock Text="{Binding EndpointDisplay}"
+                                           FontSize="12"
+                                           FontFamily="Cascadia Mono, Consolas, Segoe UI, monospace"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                           TextTrimming="CharacterEllipsis"
+                                           MaxWidth="145"
+                                           ToolTip="{Binding OriginalEndpoint}" />
+                                <Border Background="{DynamicResource PortBadgeBackgroundBrush}"
+                                        CornerRadius="4"
+                                        Padding="4,1"
+                                        Margin="5,0,0,0"
+                                        VerticalAlignment="Center"
+                                        Visibility="{Binding HasNonDefaultPort, Converter={StaticResource BoolToVisibility}}">
+                                    <TextBlock Text="{Binding PortBadgeText}"
+                                               FontSize="10.5"
+                                               FontWeight="SemiBold"
+                                               FontFamily="Cascadia Mono, Consolas, monospace"
+                                               Foreground="{DynamicResource PortBadgeForegroundBrush}" />
+                                </Border>
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- Favorite Star Button -->
+                        <Button Grid.Column="2"
+                                Style="{StaticResource GhostButtonStyle}"
+                                Padding="4"
+                                VerticalAlignment="Top"
+                                Click="OnTileFavoriteButtonClick"
+                                Tag="{Binding}"
+                                ToolTip="{Binding FavoriteMenuLabel}"
+                                AutomationProperties.Name="{Binding FavoriteMenuLabel}">
+                            <TextBlock FontSize="15" LineHeight="15">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Text" Value="☆" />
+                                        <Setter Property="Foreground" Value="{DynamicResource FavoriteInactiveBrush}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsFavorite}" Value="True">
+                                                <Setter Property="Text" Value="★" />
+                                                <Setter Property="Foreground" Value="{DynamicResource FavoriteActiveBrush}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Button>
+                    </Grid>
+
+                    <!-- Row 1: Optional Username -->
+                    <TextBlock Grid.Row="1"
+                               Text="{Binding UsernameHint}"
+                               FontSize="11.5"
+                               Foreground="{DynamicResource TextMutedBrush}"
+                               TextTrimming="CharacterEllipsis"
+                               Margin="44,4,0,0"
+                               Visibility="{Binding HasUsername, Converter={StaticResource BoolToVisibility}}" />
+
+                    <!-- Row 2: Optional Description -->
+                    <TextBlock Grid.Row="2"
+                               Text="{Binding Description}"
+                               FontSize="12"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               TextWrapping="NoWrap"
+                               TextTrimming="CharacterEllipsis"
+                               Margin="0,8,0,0"
+                               ToolTip="{Binding Description}"
+                               Visibility="{Binding HasDescription, Converter={StaticResource BoolToVisibility}}" />
+
+                    <!-- Row 3: Subtle Footer Metadata (RDC Options / Last Launched) -->
+                    <DockPanel Grid.Row="3" Margin="0,8,0,0" LastChildFill="False">
+                        <Border DockPanel.Dock="Left"
+                                Background="{DynamicResource BadgeBackgroundBrush}"
+                                CornerRadius="4"
+                                Padding="5,2"
+                                Visibility="{Binding HasOptionsBadge, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="{Binding OptionsBadgeText}"
+                                       FontSize="10.5"
+                                       Foreground="{DynamicResource BadgeForegroundBrush}"
+                                       TextTrimming="CharacterEllipsis"
+                                       MaxWidth="135" />
+                        </Border>
+                        <TextBlock DockPanel.Dock="Right"
+                                   Text="{Binding LastLaunchedText}"
+                                   FontSize="10.5"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   VerticalAlignment="Center"
+                                   Visibility="{Binding HasLastLaunched, Converter={StaticResource BoolToVisibility}}" />
+                    </DockPanel>
+                </Grid>
+            </Button>
+        </DataTemplate>
+
+        <!-- Compact List Row Template -->
+        <DataTemplate x:Key="ConnectionListRowTemplate" DataType="{x:Type vm:ConnectionTileViewModel}">
+            <Button Style="{StaticResource ConnectionRowButtonStyle}"
+                    Margin="0,0,0,6"
+                    Command="{Binding DataContext.LaunchCommand, RelativeSource={RelativeSource AncestorType=Window}}"
+                    CommandParameter="{Binding}"
+                    ContextMenu="{StaticResource ConnectionContextMenu}"
+                    AutomationProperties.Name="{Binding AccessibleName}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="2*" MinWidth="150" />
+                        <ColumnDefinition Width="2*" MinWidth="150" />
+                        <ColumnDefinition Width="1.4*" MinWidth="90" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Icon -->
+                    <Border Grid.Column="0"
+                            Width="28"
+                            Height="28"
+                            CornerRadius="6"
+                            Background="{DynamicResource AccentSubtleBrush}"
+                            Margin="0,0,12,0"
+                            VerticalAlignment="Center">
+                        <Grid>
+                            <Path Data="{Binding BuiltInIconGeometry}"
+                                  Fill="{DynamicResource AccentBrush}"
+                                  Width="15"
+                                  Height="15"
+                                  Stretch="Uniform"
+                                  HorizontalAlignment="Center"
+                                  VerticalAlignment="Center"
+                                  Visibility="{Binding HasCustomIcon, Converter={StaticResource BoolToVisibility}, ConverterParameter=Invert}" />
+                            <Image Source="{Binding CustomIconImage}"
+                                   Width="18"
+                                   Height="18"
+                                   Stretch="Uniform"
+                                   RenderOptions.BitmapScalingMode="HighQuality"
+                                   Visibility="{Binding HasCustomIcon, Converter={StaticResource BoolToVisibility}}" />
+                        </Grid>
+                    </Border>
+
+                    <!-- Friendly Name & Description -->
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                        <TextBlock Text="{Binding FriendlyName}"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                   TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding Description}"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   TextTrimming="CharacterEllipsis"
+                                   Visibility="{Binding HasDescription, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+
+                    <!-- Endpoint + Port -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,12,0">
+                        <TextBlock Text="{Binding EndpointDisplay}"
+                                   FontSize="12.5"
+                                   FontFamily="Cascadia Mono, Consolas, Segoe UI, monospace"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   TextTrimming="CharacterEllipsis" />
+                        <Border Background="{DynamicResource PortBadgeBackgroundBrush}"
+                                CornerRadius="4"
+                                Padding="5,1"
+                                Margin="6,0,0,0"
+                                Visibility="{Binding HasNonDefaultPort, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="{Binding PortBadgeText}"
+                                       FontSize="11"
+                                       FontWeight="SemiBold"
+                                       FontFamily="Cascadia Mono, Consolas, monospace"
+                                       Foreground="{DynamicResource PortBadgeForegroundBrush}" />
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Username -->
+                    <TextBlock Grid.Column="3"
+                               Text="{Binding UsernameHint}"
+                               FontSize="12"
+                               Foreground="{DynamicResource TextMutedBrush}"
+                               VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis"
+                               Margin="0,0,12,0" />
+
+                    <!-- Last Launched / Options -->
+                    <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                        <Border Background="{DynamicResource BadgeBackgroundBrush}"
+                                CornerRadius="4"
+                                Padding="6,2"
+                                Margin="0,0,8,0"
+                                Visibility="{Binding HasOptionsBadge, Converter={StaticResource BoolToVisibility}}">
+                            <TextBlock Text="{Binding OptionsBadgeText}"
+                                       FontSize="11"
+                                       Foreground="{DynamicResource BadgeForegroundBrush}" />
+                        </Border>
+                        <TextBlock Text="{Binding LastLaunchedText}"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   VerticalAlignment="Center"
+                                   Visibility="{Binding HasLastLaunched, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+
+                    <!-- Favorite Toggle -->
+                    <Button Grid.Column="5"
+                            Style="{StaticResource GhostButtonStyle}"
+                            Padding="5,3"
+                            Click="OnTileFavoriteButtonClick"
+                            Tag="{Binding}"
+                            ToolTip="{Binding FavoriteMenuLabel}"
+                            AutomationProperties.Name="{Binding FavoriteMenuLabel}">
+                        <TextBlock FontSize="15">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Text" Value="☆" />
+                                    <Setter Property="Foreground" Value="{DynamicResource FavoriteInactiveBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsFavorite}" Value="True">
+                                            <Setter Property="Text" Value="★" />
+                                            <Setter Property="Foreground" Value="{DynamicResource FavoriteActiveBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Button>
+                </Grid>
+            </Button>
+        </DataTemplate>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Top Header & Command Bar -->
+        <Border Grid.Row="0"
+                Background="{DynamicResource HeaderBackgroundBrush}"
+                BorderBrush="{DynamicResource DividerBrush}"
+                BorderThickness="0,0,0,1"
+                Padding="20,14">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="12" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+
+                <!-- Row 0: Brand + Primary Actions -->
+                <DockPanel Grid.Row="0" LastChildFill="False">
+                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Width="32"
+                                Height="32"
+                                CornerRadius="8"
+                                Background="{DynamicResource AccentBrush}"
+                                Margin="0,0,12,0">
+                            <Path Data="M4,5 C4,4.4 4.4,4 5,4 L10,4 C10.6,4 11,4.4 11,5 L11,10 C11,10.6 10.6,11 10,11 L5,11 C4.4,11 4,10.6 4,10 Z M13,5 C13,4.4 13.4,4 14,4 L19,4 C19.6,4 20,4.4 20,5 L20,10 C20,10.6 19.6,11 19,11 L14,11 C13.4,11 13,10.6 13,10 Z M4,14 C4,13.4 4.4,13 5,13 L10,13 C10.6,13 11,13.4 11,14 L11,19 C11,19.6 10.6,20 10,20 L5,20 C4.4,20 4,19.6 4,19 Z M13,14 C13,13.4 13.4,13 14,13 L19,13 C19.6,13 20,13.4 20,14 L20,19 C20,19.6 19.6,20 19,20 L14,20 C13.4,20 13,19.6 13,19 Z"
+                                  Fill="{DynamicResource AccentForegroundBrush}"
+                                  Width="16"
+                                  Height="16"
+                                  Stretch="Uniform"
+                                  HorizontalAlignment="Center"
+                                  VerticalAlignment="Center" />
+                        </Border>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="RDPDeck"
+                                       FontSize="17"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" />
+                            <TextBlock Text="Remote Desktop Connection Launcher"
+                                       FontSize="11.5"
+                                       Foreground="{DynamicResource TextMutedBrush}" />
+                        </StackPanel>
+                    </StackPanel>
+
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="+ Add Connection"
+                                Style="{StaticResource PrimaryButtonStyle}"
+                                Click="OnAddConnectionClick"
+                                Margin="0,0,8,0"
+                                ToolTip="Add a new connection manually (Ctrl+N)"
+                                AutomationProperties.Name="Add Connection" />
+                        <Button Content="Import .rdp"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Click="OnImportRdpClick"
+                                Margin="0,0,8,0"
+                                ToolTip="Import an existing .rdp configuration file"
+                                AutomationProperties.Name="Import RDP File" />
+                        <Button Content="Groups"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Click="OnManageGroupsClick"
+                                Margin="0,0,8,0"
+                                ToolTip="Create, rename, reorder, or delete groups"
+                                AutomationProperties.Name="Manage Groups" />
+                        <Button Content="Refresh"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Command="{Binding RefreshCommand}"
+                                Margin="0,0,8,0"
+                                ToolTip="Refresh connections from Windows RDC history (F5)"
+                                AutomationProperties.Name="Refresh Connections" />
+                        <Button Content="Settings"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Click="OnSettingsClick"
+                                ToolTip="Application preferences and import/export (Ctrl+,)"
+                                AutomationProperties.Name="Settings" />
+                    </StackPanel>
+                </DockPanel>
+
+                <!-- Row 2: Search + Sort + View Mode + Hidden Counter -->
+                <Grid Grid.Row="2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" MaxWidth="440" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Search Box -->
+                    <Grid Grid.Column="0">
+                        <TextBox x:Name="SearchBox"
+                                 Style="{StaticResource ModernTextBoxStyle}"
+                                 Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}"
+                                 Padding="10,7,32,7"
+                                 AutomationProperties.Name="Search connections"
+                                 AutomationProperties.HelpText="Filter by name, hostname, IP address, description, or group" />
+                        <TextBlock Text="Search connections by name, host, description, or group... (Ctrl+F)"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   FontSize="12.5"
+                                   Margin="12,0,34,0"
+                                   VerticalAlignment="Center"
+                                   IsHitTestVisible="False"
+                                   TextTrimming="CharacterEllipsis"
+                                   Visibility="{Binding HasSearchQuery, Converter={StaticResource BoolToVisibility}, ConverterParameter=Invert}" />
+                        <Button Content="✕"
+                                Style="{StaticResource GhostButtonStyle}"
+                                Command="{Binding ClearSearchCommand}"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                Padding="6,3"
+                                Margin="0,0,4,0"
+                                FontSize="11"
+                                ToolTip="Clear search"
+                                AutomationProperties.Name="Clear search"
+                                Visibility="{Binding HasSearchQuery, Converter={StaticResource BoolToVisibility}}" />
+                    </Grid>
+
+                    <!-- Right Toolbar Controls -->
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <!-- Hidden Connections Button (visible when any are hidden) -->
+                        <Button Style="{StaticResource GhostButtonStyle}"
+                                Click="OnManageHiddenClick"
+                                Margin="0,0,10,0"
+                                ToolTip="View and restore hidden discovered connections"
+                                AutomationProperties.Name="Hidden Connections"
+                                Visibility="{Binding HasHiddenConnections, Converter={StaticResource BoolToVisibility}}">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="Hidden (" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                <TextBlock Text="{Binding HiddenCount}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                <TextBlock Text=")" Foreground="{DynamicResource TextSecondaryBrush}" />
+                            </StackPanel>
+                        </Button>
+
+                        <!-- Sort Selector -->
+                        <TextBlock Text="Sort:"
+                                   FontSize="12.5"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,6,0" />
+                        <ComboBox Width="150"
+                                  Margin="0,0,12,0"
+                                  VerticalContentAlignment="Center"
+                                  SelectedValuePath="Tag"
+                                  SelectedValue="{Binding SortBy}"
+                                  AutomationProperties.Name="Sort connections">
+                            <ComboBoxItem Content="Custom Order" Tag="{x:Static coreModels:ConnectionSortBy.CustomOrder}" />
+                            <ComboBoxItem Content="Name (A–Z)" Tag="{x:Static coreModels:ConnectionSortBy.Name}" />
+                            <ComboBoxItem Content="Recently Launched" Tag="{x:Static coreModels:ConnectionSortBy.RecentlyLaunched}" />
+                        </ComboBox>
+
+                        <!-- Grid / List Segmented Toggle -->
+                        <Border Background="{DynamicResource ControlBackgroundBrush}"
+                                BorderBrush="{DynamicResource CardBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="2">
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton Content="Grid"
+                                             GroupName="ViewModeSelector"
+                                             Style="{StaticResource SegmentedToggleStyle}"
+                                             IsChecked="{Binding IsGridView, Mode=TwoWay}"
+                                             AutomationProperties.Name="Grid view" />
+                                <RadioButton Content="List"
+                                             GroupName="ViewModeSelector"
+                                             Style="{StaticResource SegmentedToggleStyle}"
+                                             IsChecked="{Binding IsListView, Mode=TwoWay}"
+                                             AutomationProperties.Name="Compact list view" />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+            </Grid>
+        </Border>
+
+        <!-- Non-intrusive Status / Notification Banner -->
+        <Border Grid.Row="1"
+                Margin="20,12,20,0"
+                CornerRadius="6"
+                BorderThickness="1"
+                Padding="12,8"
+                Visibility="{Binding IsStatusVisible, Converter={StaticResource BoolToVisibility}}">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Setter Property="Background" Value="{DynamicResource InfoBannerBackgroundBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource InfoBannerBorderBrush}" />
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsWarningStatus}" Value="True">
+                            <Setter Property="Background" Value="{DynamicResource WarningBannerBackgroundBrush}" />
+                            <Setter Property="BorderBrush" Value="{DynamicResource WarningBannerBorderBrush}" />
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding IsErrorStatus}" Value="True">
+                            <Setter Property="Background" Value="{DynamicResource ErrorBannerBackgroundBrush}" />
+                            <Setter Property="BorderBrush" Value="{DynamicResource ErrorBannerBorderBrush}" />
+                        </DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <DockPanel>
+                <Button DockPanel.Dock="Right"
+                        Content="✕"
+                        Style="{StaticResource GhostButtonStyle}"
+                        Command="{Binding DismissStatusCommand}"
+                        Padding="6,2"
+                        FontSize="11"
+                        VerticalAlignment="Center"
+                        AutomationProperties.Name="Dismiss notification" />
+                <TextBlock Text="{Binding StatusMessage}"
+                           FontSize="12.5"
+                           TextWrapping="Wrap"
+                           VerticalAlignment="Center">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="{DynamicResource InfoBannerForegroundBrush}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsWarningStatus}" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource WarningBannerForegroundBrush}" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsErrorStatus}" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource ErrorBannerForegroundBrush}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </DockPanel>
+        </Border>
+
+        <!-- Main Scrollable Content -->
+        <ScrollViewer Grid.Row="2"
+                      VerticalScrollBarVisibility="Auto"
+                      HorizontalScrollBarVisibility="Disabled"
+                      Padding="20,16,20,20">
+            <Grid>
+                <!-- Empty State (no connections yet) -->
+                <Border Background="{DynamicResource SurfaceBrush}"
+                        BorderBrush="{DynamicResource CardBorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="10"
+                        Padding="36,32"
+                        MaxWidth="520"
+                        VerticalAlignment="Center"
+                        HorizontalAlignment="Center"
+                        Visibility="{Binding HasNoConnections, Converter={StaticResource BoolToVisibility}}">
+                    <StackPanel HorizontalAlignment="Center">
+                        <TextBlock Text="No Remote Desktop connections yet"
+                                   FontSize="18"
+                                   FontWeight="SemiBold"
+                                   HorizontalAlignment="Center"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+                        <TextBlock Text="RDPDeck automatically discovers saved connections from Windows Remote Desktop Connection history. You can also add a connection manually or import an existing .rdp file."
+                                   FontSize="13"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   TextWrapping="Wrap"
+                                   TextAlignment="Center"
+                                   Margin="0,10,0,20" />
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                            <Button Content="+ Add Connection"
+                                    Style="{StaticResource PrimaryButtonStyle}"
+                                    Click="OnAddConnectionClick"
+                                    Margin="0,0,8,0" />
+                            <Button Content="Import .rdp"
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Click="OnImportRdpClick"
+                                    Margin="0,0,8,0" />
+                            <Button Content="Refresh History"
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Command="{Binding RefreshCommand}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- No Search Matches State -->
+                <StackPanel HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Visibility="{Binding HasNoSearchMatches, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock Text="No connections match your search"
+                               FontSize="16"
+                               FontWeight="SemiBold"
+                               HorizontalAlignment="Center"
+                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                    <TextBlock Text="Try searching by hostname, IP address, friendly name, description, or group name."
+                               FontSize="13"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               Margin="0,6,0,14"
+                               HorizontalAlignment="Center" />
+                    <Button Content="Clear Search"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Command="{Binding ClearSearchCommand}"
+                            HorizontalAlignment="Center" />
+                </StackPanel>
+
+                <!-- Sections List (Favorites, Recently Launched, Groups, Ungrouped) -->
+                <ItemsControl ItemsSource="{Binding Sections}"
+                              KeyboardNavigation.DirectionalNavigation="Continue">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type vm:ConnectionSectionViewModel}">
+                            <StackPanel Margin="0,0,0,18">
+                                <!-- Section Header -->
+                                <Button Style="{StaticResource GhostButtonStyle}"
+                                        HorizontalAlignment="Left"
+                                        Padding="4,4,10,4"
+                                        Margin="-4,0,0,8"
+                                        Command="{Binding ToggleCollapseCommand}"
+                                        AutomationProperties.Name="{Binding Title}">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding ChevronGlyph}"
+                                                   FontSize="12"
+                                                   Foreground="{DynamicResource TextMutedBrush}"
+                                                   VerticalAlignment="Center"
+                                                   Margin="0,0,6,0" />
+                                        <TextBlock Text="{Binding Title}"
+                                                   FontSize="14.5"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                                   VerticalAlignment="Center" />
+                                        <Border Background="{DynamicResource BadgeBackgroundBrush}"
+                                                CornerRadius="10"
+                                                Padding="7,1"
+                                                Margin="8,0,0,0"
+                                                VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding CountLabel}"
+                                                       FontSize="11"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource BadgeForegroundBrush}" />
+                                        </Border>
+                                    </StackPanel>
+                                </Button>
+
+                                <!-- Section Content (Expanded) -->
+                                <Grid Visibility="{Binding IsExpanded, Converter={StaticResource BoolToVisibility}}">
+                                    <!-- Empty Group Hint -->
+                                    <TextBlock Text="No connections assigned to this group yet."
+                                               FontSize="12.5"
+                                               FontStyle="Italic"
+                                               Foreground="{DynamicResource TextMutedBrush}"
+                                               Margin="4,0,0,6"
+                                               Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}" />
+
+                                    <!-- Grid View -->
+                                    <ItemsControl ItemsSource="{Binding Tiles}"
+                                                  ItemTemplate="{StaticResource ConnectionTileTemplate}"
+                                                  Visibility="{Binding DataContext.IsGridView, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <WrapPanel Orientation="Horizontal" />
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                    </ItemsControl>
+
+                                    <!-- Compact List View -->
+                                    <ItemsControl ItemsSource="{Binding Tiles}"
+                                                  ItemTemplate="{StaticResource ConnectionListRowTemplate}"
+                                                  Visibility="{Binding DataContext.IsListView, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BoolToVisibility}}" />
+                                </Grid>
+                            </StackPanel>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </Grid>
+        </ScrollViewer>
+
+        <!-- Minimal Footer Bar -->
+        <Border Grid.Row="3"
+                Background="{DynamicResource HeaderBackgroundBrush}"
+                BorderBrush="{DynamicResource DividerBrush}"
+                BorderThickness="0,1,0,0"
+                Padding="20,7">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Left"
+                           Text="{Binding ConnectionCountSummary}"
+                           FontSize="11.5"
+                           Foreground="{DynamicResource TextMutedBrush}"
+                           VerticalAlignment="Center" />
+                <TextBlock DockPanel.Dock="Right"
+                           Text="Click a tile to launch Microsoft Remote Desktop Connection (mstsc.exe) · Right-click for options"
+                           FontSize="11.5"
+                           Foreground="{DynamicResource TextMutedBrush}"
+                           VerticalAlignment="Center" />
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>

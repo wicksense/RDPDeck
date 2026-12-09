@@ -1,0 +1,109 @@
+<Window x:Class="RDPDeck.Views.ManageGroupsDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Manage Groups"
+        Width="460"
+        Height="440"
+        MinWidth="400"
+        MinHeight="360"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource AppBackgroundBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
+        FontFamily="Segoe UI Variable Text, Segoe UI, sans-serif"
+        UseLayoutRounding="True"
+        SourceInitialized="OnSourceInitialized">
+
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Add Group Row -->
+        <Grid Grid.Row="0" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="8" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="NewGroupNameBox"
+                     Grid.Column="0"
+                     Style="{StaticResource ModernTextBoxStyle}"
+                     ToolTip="Enter a new group name"
+                     AutomationProperties.Name="New Group Name" />
+            <Button Grid.Column="2"
+                    Content="+ Add Group"
+                    Style="{StaticResource PrimaryButtonStyle}"
+                    Click="OnAddGroupClick" />
+        </Grid>
+
+        <!-- Groups List + Side Actions -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="10" />
+                <ColumnDefinition Width="116" />
+            </Grid.ColumnDefinitions>
+
+            <ListBox x:Name="GroupsListBox"
+                     Grid.Column="0"
+                     ItemsSource="{Binding Groups}"
+                     DisplayMemberPath="Name"
+                     Background="{DynamicResource SurfaceBrush}"
+                     Foreground="{DynamicResource TextPrimaryBrush}"
+                     BorderBrush="{DynamicResource CardBorderBrush}"
+                     BorderThickness="1"
+                     Padding="4"
+                     SelectionChanged="OnSelectionChanged"
+                     AutomationProperties.Name="Connection Groups" />
+
+            <StackPanel Grid.Column="2">
+                <Button x:Name="RenameButton"
+                        Content="Rename"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        Margin="0,0,0,8"
+                        IsEnabled="False"
+                        Click="OnRenameClick" />
+                <Button x:Name="MoveUpButton"
+                        Content="Move Up"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        Margin="0,0,0,8"
+                        IsEnabled="False"
+                        Click="OnMoveUpClick" />
+                <Button x:Name="MoveDownButton"
+                        Content="Move Down"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        Margin="0,0,0,8"
+                        IsEnabled="False"
+                        Click="OnMoveDownClick" />
+                <Button x:Name="DeleteButton"
+                        Content="Delete"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        IsEnabled="False"
+                        Click="OnDeleteClick" />
+            </StackPanel>
+        </Grid>
+
+        <TextBlock x:Name="ErrorText"
+                   Grid.Row="2"
+                   Foreground="{DynamicResource DangerBrush}"
+                   FontSize="12"
+                   Margin="0,8,0,0"
+                   Visibility="Collapsed" />
+
+        <DockPanel Grid.Row="3" Margin="0,14,0,0">
+            <TextBlock DockPanel.Dock="Left"
+                       Text="Deleting a group moves its connections to Ungrouped."
+                       FontSize="11.5"
+                       Foreground="{DynamicResource TextMutedBrush}"
+                       VerticalAlignment="Center" />
+            <Button DockPanel.Dock="Right"
+                    Content="Done"
+                    Style="{StaticResource PrimaryButtonStyle}"
+                    IsCancel="True"
+                    MinWidth="80" />
+        </DockPanel>
+    </Grid>
+</Window>

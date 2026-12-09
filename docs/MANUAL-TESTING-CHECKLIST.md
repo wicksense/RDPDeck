@@ -1,0 +1,59 @@
+# Manual Validation Checklist (Windows 11 x64 & ARM64)
+
+Automated unit tests (`RDPDeck.Core.Tests`) verify core logic on Linux and Windows, and automated Windows integration/smoke tests (`RDPDeck.Windows.Tests`) run in Windows CI. Because interactive GUI rendering, visual layout, DWM styling, live `mstsc.exe` handoff, and physical ARM64 desktop behavior cannot be fully verified headless, execute this checklist on physical **Windows 11 x64** and **Windows 11 ARM64** systems before publishing a release.
+
+## 1. Native Architecture Verification
+
+- [ ] **Windows 11 ARM64:** Extract `RDPDeck-win-arm64-self-contained.zip` (and `RDPDeck-win-arm64.zip` on a machine with the .NET 10 ARM64 Desktop Runtime) and launch `RDPDeck.exe`.
+- [ ] Open **Task Manager → Details**, enable the **Architecture** column, and confirm `RDPDeck.exe` runs as **ARM64** (not `x64` or `x86`).
+- [ ] **Windows 11 x64:** Extract `RDPDeck-win-x64-self-contained.zip` (and `RDPDeck-win-x64.zip`) and confirm `RDPDeck.exe` runs as **x64** in Task Manager.
+- [ ] Confirm launching `RDPDeck.exe` does **not** spawn an extra console window and does **not** trigger a UAC administrator elevation prompt.
+
+## 2. First-Run Automatic Discovery & Registry Integrity
+
+- [ ] On a user account with existing Remote Desktop Connection history (`mstsc.exe` previously used), open `RDPDeck.exe` with no prior `%LOCALAPPDATA%\RDPDeck\config.json`.
+- [ ] Confirm existing MRU and `Servers` connections appear immediately as tiles without any setup wizard.
+- [ ] Confirm non-default ports display a `:port` badge and default port `3389` does not clutter the tile.
+- [ ] Confirm `UsernameHint` from `HKCU\Software\Microsoft\Terminal Server Client\Servers\<host>` appears where available.
+- [ ] Open `regedit.exe` and verify `HKCU\Software\Microsoft\Terminal Server Client\Default` and `...\Servers` were **not modified**.
+
+## 3. Native `mstsc.exe` Launching & Saved Credentials
+
+- [ ] Click an ordinary discovered tile and verify Microsoft's native Remote Desktop Connection window opens immediately targeting the exact host/port.
+- [ ] Verify no temporary `.rdp` file was created in `%LOCALAPPDATA%\RDPDeck\launch\` for ordinary connections.
+- [ ] Verify native RDC reuses any Windows Credential Manager saved credentials for that host and displays normal certificate/credential prompts when applicable.
+- [ ] Launch two different connections simultaneously and verify multiple concurrent `mstsc.exe` windows work smoothly.
+- [ ] Verify the RDPDeck status banner reports *Launched Remote Desktop Connection for ...* and never claims the remote session connected.
+- [ ] Enable **Minimize after launching a connection** in Settings, launch a tile, and verify RDPDeck minimizes.
+
+## 4. UI, Themes, High-DPI & Accessibility
+
+- [ ] Switch themes in Settings across **Light**, **Dark**, and **Windows System**; verify cards, text contrast, borders, dialogs, and the Windows 11 title bar update cleanly.
+- [ ] While set to **Windows System**, toggle Windows 11 **Settings → Personalization → Colors** between Light and Dark and verify RDPDeck updates live.
+- [ ] Test at **100%**, **150%**, and **200%** display scaling (and across multi-monitor mixed DPI) to verify crisp typography and vector icons.
+- [ ] Resize the window down to minimum dimensions (`680×460`) and maximize it; close and reopen RDPDeck to verify window bounds are remembered.
+- [ ] Switch between **Grid** (Small / Medium / Large tiles) and **Compact List** views.
+- [ ] Test full keyboard navigation: `Ctrl+F` (search), `Esc` (clear search), `Ctrl+N` (add connection), `F5` (refresh), `Ctrl+,` (settings), `Tab` across tiles, `Enter` to launch, and verify visible focus rings.
+- [ ] Verify screen-reader accessibility using Windows **Narrator** on search box, tiles, favorite toggle, and dialogs.
+
+## 5. Connection, Group, Hidden & `.rdp` Management
+
+- [ ] Manually add IPv4, IPv6 (`[2001:db8::10]:3390`), hostname, and FQDN connections; verify invalid/injection inputs show clear validation errors.
+- [ ] Edit friendly name, description, username hint, group, favorite star, built-in icon, and custom PNG/ICO icon; click **Refresh** (`F5`) and verify custom metadata is preserved.
+- [ ] Right-click a tile and verify all context menu actions: **Connect**, **Edit...**, **Add/Remove Favorite**, **Move to Group**, **Move Up / Down**, **Duplicate Connection**, **Copy Endpoint**, **Hide from RDPDeck / Delete Connection**.
+- [ ] Hide a discovered connection, click **Refresh** (`F5`), and verify it does **not** reappear; open **Hidden (N)** and restore it.
+- [ ] Create, rename, reorder, and delete a group; verify deleting a group moves its connections to Ungrouped rather than deleting them.
+- [ ] Import an `.rdp` file containing both valid settings and test security-sensitive entries (`password 51`, `authentication level:i:0`, `alternate shell`) and verify the review dialog explicitly reports stripped credentials and blocked settings.
+- [ ] Configure optional RDC settings (`/f`, `/multimon`, custom resolution, `/admin`, RD Gateway) on a connection and confirm `mstsc.exe` launches with the expected options.
+
+## 6. Configuration Portability & Optional Desktop Features
+
+- [ ] Export configuration (`rdpdeck-config.json`) on Windows x64, inspect the JSON to confirm zero passwords or absolute local paths, copy it to Windows ARM64 (or vice versa), and verify both **Import & Merge** and **Import & Replace** (with confirmation prompt) preserve custom icons and connections.
+- [ ] Test **Restore Default Settings** and confirm preferences reset while connections and groups remain intact.
+- [ ] Corrupt `%LOCALAPPDATA%\RDPDeck\config.json` manually (invalid JSON), reopen RDPDeck, and verify a timestamped `.corrupt.*.json` backup is created and a warning banner is displayed.
+- [ ] Enable **Minimize to Windows system tray**, minimize the window, verify tray icon left-click restores the window and right-click menu offers **Open RDPDeck** and **Exit**.
+- [ ] Verify **Launch at Windows sign-in** is disabled by default; toggle it on, verify `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\RDPDeck` points to the quoted `RDPDeck.exe`, then toggle it off and confirm the registry value is deleted.
+
+## 7. Offline / Zero-Network Verification
+
+- [ ] Run RDPDeck with network monitoring (e.g., Resource Monitor → Network) while browsing, searching, refreshing RDC history, importing/exporting configs, and editing connections; verify `RDPDeck.exe` generates **zero** outbound or listening network activity.

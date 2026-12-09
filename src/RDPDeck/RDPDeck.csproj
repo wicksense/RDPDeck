@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>RDPDeck</RootNamespace>
+    <AssemblyName>RDPDeck</AssemblyName>
+    <ApplicationIcon>Assets\rdpdeck.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Never enable trimming or Native AOT for WPF without full compatibility validation -->
+    <PublishTrimmed>false</PublishTrimmed>
+    <PublishAot>false</PublishAot>
+    <PublishSingleFile>false</PublishSingleFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RDPDeck.Core\RDPDeck.Core.csproj" />
+    <ProjectReference Include="..\RDPDeck.Windows\RDPDeck.Windows.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\rdpdeck.ico" />
+  </ItemGroup>
+
+</Project>

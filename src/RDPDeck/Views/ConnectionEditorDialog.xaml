@@ -1,0 +1,336 @@
+<Window x:Class="RDPDeck.Views.ConnectionEditorDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Connection"
+        Width="560"
+        Height="640"
+        MinWidth="500"
+        MinHeight="520"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResize"
+        Background="{DynamicResource AppBackgroundBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
+        FontFamily="Segoe UI Variable Text, Segoe UI, sans-serif"
+        UseLayoutRounding="True"
+        SourceInitialized="OnSourceInitialized">
+
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" Padding="0,0,6,0">
+            <StackPanel>
+                <!-- General Section -->
+                <Border Style="{StaticResource SettingsCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="General"
+                                   FontSize="14"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                   Margin="0,0,0,12" />
+
+                        <!-- Friendly Name -->
+                        <TextBlock Text="Friendly Name" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                        <TextBox x:Name="FriendlyNameBox"
+                                 Style="{StaticResource ModernTextBoxStyle}"
+                                 Margin="0,0,0,10"
+                                 AutomationProperties.Name="Friendly Name" />
+
+                        <!-- Endpoint & Port -->
+                        <Grid Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="120" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Hostname or IP Address *" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                <TextBox x:Name="EndpointBox"
+                                         Style="{StaticResource ModernTextBoxStyle}"
+                                         TextChanged="OnEndpointChanged"
+                                         AutomationProperties.Name="Hostname or IP Address" />
+                            </StackPanel>
+
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Port (optional)" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                <TextBox x:Name="PortBox"
+                                         Style="{StaticResource ModernTextBoxStyle}"
+                                         ToolTip="Leave blank for default RDP port 3389"
+                                         TextChanged="OnEndpointChanged"
+                                         AutomationProperties.Name="Port" />
+                            </StackPanel>
+                        </Grid>
+
+                        <TextBlock x:Name="DiscoveredEndpointHint"
+                                   Text="Discovered endpoints come from Windows RDC history and stay read-only. Duplicate this connection to customize its endpoint."
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,10"
+                                   Visibility="Collapsed" />
+
+                        <!-- Username Hint -->
+                        <TextBlock Text="Username Hint (optional)" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,4" />
+                        <TextBox x:Name="UsernameBox"
+                                 Style="{StaticResource ModernTextBoxStyle}"
+                                 Margin="0,0,0,10"
+                                 ToolTip="Pre-populates the username in native RDC. Passwords are never stored by RDPDeck."
+                                 AutomationProperties.Name="Username Hint" />
+
+                        <!-- Description -->
+                        <TextBlock Text="Description (optional)" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                        <TextBox x:Name="DescriptionBox"
+                                 Style="{StaticResource ModernTextBoxStyle}"
+                                 Margin="0,0,0,10"
+                                 AutomationProperties.Name="Description" />
+
+                        <!-- Group & Favorite -->
+                        <Grid Margin="0,2,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="16" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Group" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                <ComboBox x:Name="GroupComboBox"
+                                          DisplayMemberPath="Name"
+                                          SelectedValuePath="Id"
+                                          AutomationProperties.Name="Connection Group" />
+                            </StackPanel>
+
+                            <CheckBox x:Name="FavoriteCheckBox"
+                                      Grid.Column="2"
+                                      Content="Favorite"
+                                      VerticalAlignment="Bottom"
+                                      Margin="0,0,0,6"
+                                      Foreground="{DynamicResource TextPrimaryBrush}"
+                                      AutomationProperties.Name="Mark as Favorite" />
+                        </Grid>
+                    </StackPanel>
+                </Border>
+
+                <!-- Icon Picker -->
+                <Border Style="{StaticResource SettingsCardStyle}">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,10">
+                            <TextBlock DockPanel.Dock="Left"
+                                       Text="Icon"
+                                       FontSize="14"
+                                       FontWeight="SemiBold"
+                                       VerticalAlignment="Center"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" />
+                            <Button DockPanel.Dock="Right"
+                                    Content="Import Custom Icon..."
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Padding="10,5"
+                                    FontSize="12"
+                                    Click="OnImportCustomIconClick"
+                                    ToolTip="Import a portable PNG, ICO, or BMP icon (max 128 KB)" />
+                        </DockPanel>
+
+                        <ListBox x:Name="IconListBox"
+                                 Background="Transparent"
+                                 BorderThickness="0"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 AutomationProperties.Name="Connection Icon Picker">
+                            <ListBox.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <WrapPanel Orientation="Horizontal" />
+                                </ItemsPanelTemplate>
+                            </ListBox.ItemsPanel>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Width="54"
+                                            Height="54"
+                                            CornerRadius="7"
+                                            Background="{DynamicResource SurfaceAltBrush}"
+                                            BorderBrush="{DynamicResource CardBorderBrush}"
+                                            BorderThickness="1"
+                                            Margin="2"
+                                            ToolTip="{Binding DisplayName}">
+                                        <Grid>
+                                            <Path Data="{Binding Geometry}"
+                                                  Fill="{DynamicResource AccentBrush}"
+                                                  Width="22"
+                                                  Height="22"
+                                                  Stretch="Uniform"
+                                                  HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center"
+                                                  Visibility="{Binding IsCustom, Converter={StaticResource BoolToVisibility}, ConverterParameter=Invert}" />
+                                            <Image Source="{Binding CustomImage}"
+                                                   Width="28"
+                                                   Height="28"
+                                                   Stretch="Uniform"
+                                                   RenderOptions.BitmapScalingMode="HighQuality"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center"
+                                                   Visibility="{Binding IsCustom, Converter={StaticResource BoolToVisibility}}" />
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </StackPanel>
+                </Border>
+
+                <!-- Optional Native RDC Settings -->
+                <Border Style="{StaticResource SettingsCardStyle}">
+                    <Expander x:Name="RdcOptionsExpander"
+                              Header="Optional Native RDC Settings"
+                              FontSize="13.5"
+                              FontWeight="SemiBold"
+                              Foreground="{DynamicResource TextPrimaryBrush}">
+                        <StackPanel Margin="0,12,0,0" TextElement.FontWeight="Normal">
+                            <TextBlock Text="Leave unchecked/blank to preserve standard Windows Remote Desktop Connection defaults."
+                                       FontSize="11.5"
+                                       Foreground="{DynamicResource TextMutedBrush}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,0,0,10" />
+
+                            <CheckBox x:Name="FullScreenCheckBox"
+                                      Content="Launch in full-screen mode (/f)"
+                                      Margin="0,0,0,6"
+                                      Checked="OnDisplayModeChanged"
+                                      Unchecked="OnDisplayModeChanged"
+                                      Foreground="{DynamicResource TextPrimaryBrush}" />
+
+                            <CheckBox x:Name="MultiMonCheckBox"
+                                      Content="Use all monitors (/multimon)"
+                                      Margin="0,0,0,6"
+                                      Foreground="{DynamicResource TextPrimaryBrush}" />
+
+                            <CheckBox x:Name="AdminSessionCheckBox"
+                                      Content="Connect to an administrative session (/admin)"
+                                      Margin="0,0,0,10"
+                                      Foreground="{DynamicResource TextPrimaryBrush}" />
+
+                            <!-- Custom Resolution -->
+                            <TextBlock Text="Custom Window Resolution (pixels, when not full-screen)"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                       Margin="0,0,0,4" />
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                <TextBox x:Name="WidthBox"
+                                         Style="{StaticResource ModernTextBoxStyle}"
+                                         Width="110"
+                                         ToolTip="Width (e.g. 1920)"
+                                         AutomationProperties.Name="Custom Desktop Width" />
+                                <TextBlock Text="×" VerticalAlignment="Center" Margin="8,0" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                <TextBox x:Name="HeightBox"
+                                         Style="{StaticResource ModernTextBoxStyle}"
+                                         Width="110"
+                                         ToolTip="Height (e.g. 1080)"
+                                         AutomationProperties.Name="Custom Desktop Height" />
+                            </StackPanel>
+
+                            <!-- RD Gateway -->
+                            <TextBlock Text="RD Gateway Hostname (optional)"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                       Margin="0,0,0,4" />
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="170" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="GatewayHostBox"
+                                         Grid.Column="0"
+                                         Style="{StaticResource ModernTextBoxStyle}"
+                                         ToolTip="e.g. gateway.example.com or gateway.example.com:443"
+                                         AutomationProperties.Name="RD Gateway Hostname" />
+                                <ComboBox x:Name="GatewayModeCombo"
+                                          Grid.Column="2"
+                                          SelectedIndex="0"
+                                          AutomationProperties.Name="RD Gateway Usage Mode">
+                                    <ComboBoxItem Content="Bypass for local" Tag="2" />
+                                    <ComboBoxItem Content="Always use gateway" Tag="1" />
+                                    <ComboBoxItem Content="Use default" Tag="4" />
+                                </ComboBox>
+                            </Grid>
+
+                            <!-- Associated .rdp File -->
+                            <TextBlock Text="Associated .rdp Configuration File (optional)"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                       Margin="0,0,0,4" />
+                            <Grid Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="8" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="6" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox x:Name="RdpFilePathBox"
+                                         Grid.Column="0"
+                                         Style="{StaticResource ModernTextBoxStyle}"
+                                         AutomationProperties.Name="Associated RDP File Path" />
+                                <Button Grid.Column="2"
+                                        Content="Browse..."
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        Padding="10,6"
+                                        Click="OnBrowseRdpFileClick" />
+                                <Button Grid.Column="4"
+                                        Content="Clear"
+                                        Style="{StaticResource GhostButtonStyle}"
+                                        Padding="8,6"
+                                        Click="OnClearRdpFileClick" />
+                            </Grid>
+
+                            <!-- Unsupported imported settings info -->
+                            <StackPanel x:Name="UnsupportedPanel" Visibility="Collapsed" Margin="0,8,0,0">
+                                <TextBlock Text="Unsupported settings noted from original .rdp import (not applied automatically):"
+                                           FontSize="11.5"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource WarningBannerForegroundBrush}"
+                                           Margin="0,0,0,4" />
+                                <TextBox x:Name="UnsupportedSettingsBox"
+                                         IsReadOnly="True"
+                                         AcceptsReturn="True"
+                                         TextWrapping="Wrap"
+                                         MaxHeight="80"
+                                         VerticalScrollBarVisibility="Auto"
+                                         FontSize="11"
+                                         FontFamily="Cascadia Mono, Consolas, monospace"
+                                         Background="{DynamicResource SurfaceAltBrush}"
+                                         Foreground="{DynamicResource TextSecondaryBrush}"
+                                         BorderBrush="{DynamicResource CardBorderBrush}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Expander>
+                </Border>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Validation Error Line -->
+        <TextBlock x:Name="ValidationErrorText"
+                   Grid.Row="1"
+                   Foreground="{DynamicResource DangerBrush}"
+                   FontSize="12"
+                   TextWrapping="Wrap"
+                   Margin="2,8,2,8"
+                   Visibility="Collapsed" />
+
+        <!-- Footer Action Buttons -->
+        <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
+            <Button Content="Cancel"
+                    Style="{StaticResource SecondaryButtonStyle}"
+                    IsCancel="True"
+                    MinWidth="84"
+                    Margin="0,0,8,0" />
+            <Button x:Name="SaveButton"
+                    Content="Save Connection"
+                    Style="{StaticResource PrimaryButtonStyle}"
+                    IsDefault="True"
+                    MinWidth="120"
+                    Click="OnSaveClick" />
+        </StackPanel>
+    </Grid>
+</Window>

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>RDPDeck.Windows</RootNamespace>
+    <AssemblyName>RDPDeck.Windows</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\RDPDeck.Core\RDPDeck.Core.csproj" />
+  </ItemGroup>
+
+</Project>

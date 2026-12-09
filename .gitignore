@@ -1,0 +1,30 @@
+## .NET / Visual Studio
+bin/
+obj/
+artifacts/
+dist/
+out/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+*_wpftmp.csproj
+
+## OS & Editor
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.swp
+*~
+
+## Local config or scratch files (never commit user connection data)
+*.rdp
+config.json
+*.bak

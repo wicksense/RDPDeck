@@ -1,0 +1,402 @@
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using Microsoft.Win32;
+using RDPDeck.Core.Models;
+using RDPDeck.Services;
+using RDPDeck.ViewModels;
+using RDPDeck.Views;
+using RDPDeck.Windows.Integration;
+
+namespace RDPDeck;
+
+public partial class MainWindow : Window
+{
+    private readonly MainViewModel _viewModel;
+    private readonly ThemeManager _themeManager;
+    private WindowsTrayIcon? _trayIcon;
+    private HwndSource? _hwndSource;
+    private bool _allowExit;
+
+    public MainWindow(MainViewModel viewModel, ThemeManager themeManager)
+    {
+        _viewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
+        _themeManager = themeManager ?? throw new ArgumentNullException(nameof(themeManager));
+
+        InitializeComponent();
+        DataContext = _viewModel;
+
+        _viewModel.MinimizeRequested += OnMinimizeRequested;
+        RestoreWindowBounds();
+    }
+
+    private void OnWindowSourceInitialized(object? sender, EventArgs e)
+    {
+        _themeManager.ApplyWindowChrome(this);
+
+        var handle = new WindowInteropHelper(this).Handle;
+        _hwndSource = HwndSource.FromHwnd(handle);
+        if (_hwndSource is not null)
+        {
+            _trayIcon = new WindowsTrayIcon(handle, "RDPDeck — Remote Desktop Connection Launcher");
+            _trayIcon.OpenRequested += RestoreFromTray;
+            _trayIcon.ExitRequested += ExitApplicationFromTray;
+            _hwndSource.AddHook(WndProcHook);
+        }
+    }
+
+    private IntPtr WndProcHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        return _trayIcon?.HandleWindowMessage(msg, wParam, lParam, ref handled) ?? IntPtr.Zero;
+    }
+
+    private void OnMinimizeRequested()
+    {
+        WindowState = WindowState.Minimized;
+    }
+
+    private void OnWindowStateChanged(object? sender, EventArgs e)
+    {
+        if (WindowState == WindowState.Minimized && _viewModel.Config.Preferences.MinimizeToTray && _trayIcon is not null)
+        {
+            _trayIcon.Show();
+            Hide();
+        }
+    }
+
+    private void RestoreFromTray()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            Show();
+            WindowState = WindowState.Normal;
+            Activate();
+            _trayIcon?.Hide();
+        });
+    }
+
+    private void ExitApplicationFromTray()
+    {
+        Dispatcher.Invoke(() =>
+        {
+            _allowExit = true;
+            _trayIcon?.Dispose();
+            Close();
+        });
+    }
+
+    private void OnWindowClosing(object? sender, CancelEventArgs e)
+    {
+        var bounds = WindowState == WindowState.Normal ? new Rect(Left, Top, Width, Height) : RestoreBounds;
+        _viewModel.SaveWindowBounds(
+            bounds.Left,
+            bounds.Top,
+            bounds.Width,
+            bounds.Height,
+            WindowState == WindowState.Maximized);
+
+        if (!_allowExit)
+        {
+            _trayIcon?.Dispose();
+        }
+
+        if (_hwndSource is not null)
+        {
+            _hwndSource.RemoveHook(WndProcHook);
+            _hwndSource = null;
+        }
+    }
+
+    private void RestoreWindowBounds()
+    {
+        var prefs = _viewModel.Config.Preferences;
+        if (!prefs.RememberWindowBounds)
+        {
+            return;
+        }
+
+        if (prefs.WindowWidth is >= 680 and <= 7680 && prefs.WindowHeight is >= 460 and <= 4320)
+        {
+            Width = prefs.WindowWidth.Value;
+            Height = prefs.WindowHeight.Value;
+        }
+
+        if (prefs.WindowLeft.HasValue && prefs.WindowTop.HasValue)
+        {
+            var virtualLeft = SystemParameters.VirtualScreenLeft;
+            var virtualTop = SystemParameters.VirtualScreenTop;
+            var virtualRight = virtualLeft + SystemParameters.VirtualScreenWidth;
+            var virtualBottom = virtualTop + SystemParameters.VirtualScreenHeight;
+
+            if (prefs.WindowLeft.Value >= virtualLeft - 100
+                && prefs.WindowLeft.Value <= virtualRight - 100
+                && prefs.WindowTop.Value >= virtualTop - 50
+                && prefs.WindowTop.Value <= virtualBottom - 100)
+            {
+                WindowStartupLocation = WindowStartupLocation.Manual;
+                Left = prefs.WindowLeft.Value;
+                Top = prefs.WindowTop.Value;
+            }
+        }
+
+        if (prefs.WindowMaximized)
+        {
+            WindowState = WindowState.Maximized;
+        }
+    }
+
+    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            SearchBox.Focus();
+            SearchBox.SelectAll();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            OpenAddConnectionDialog();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.F5 && Keyboard.Modifiers == ModifierKeys.None)
+        {
+            _viewModel.RefreshHistory();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.OemComma && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            OpenSettingsDialog();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && !string.IsNullOrEmpty(_viewModel.SearchQuery))
+        {
+            _viewModel.SearchQuery = string.Empty;
+            e.Handled = true;
+        }
+    }
+
+    private void OnAddConnectionClick(object sender, RoutedEventArgs e) => OpenAddConnectionDialog();
+
+    private void OpenAddConnectionDialog()
+    {
+        var dialog = new ConnectionEditorDialog(_viewModel, existingProfile: null, _themeManager)
+        {
+            Owner = this
+        };
+        dialog.ShowDialog();
+    }
+
+    private void OpenEditConnectionDialog(ConnectionTileViewModel tile)
+    {
+        var dialog = new ConnectionEditorDialog(_viewModel, tile.Profile, _themeManager)
+        {
+            Owner = this
+        };
+        dialog.ShowDialog();
+    }
+
+    private void OnImportRdpClick(object sender, RoutedEventArgs e)
+    {
+        var openDialog = new OpenFileDialog
+        {
+            Title = "Import Remote Desktop (.rdp) File",
+            Filter = "Remote Desktop Files (*.rdp)|*.rdp|All Files (*.*)|*.*",
+            CheckFileExists = true
+        };
+
+        if (openDialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        var parseResult = _viewModel.ParseRdpFileForImport(openDialog.FileName);
+        if (!parseResult.IsValid || parseResult.Profile is null)
+        {
+            MessageBox.Show(
+                this,
+                parseResult.ErrorMessage ?? "The selected .rdp file could not be imported.",
+                "Import .rdp Failed",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        var reviewDialog = new ImportRdpReviewDialog(_viewModel, parseResult, _themeManager)
+        {
+            Owner = this
+        };
+        reviewDialog.ShowDialog();
+    }
+
+    private void OnManageGroupsClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new ManageGroupsDialog(_viewModel, _themeManager)
+        {
+            Owner = this
+        };
+        dialog.ShowDialog();
+    }
+
+    private void OnManageHiddenClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new HiddenConnectionsDialog(_viewModel, _themeManager)
+        {
+            Owner = this
+        };
+        dialog.ShowDialog();
+    }
+
+    private void OnSettingsClick(object sender, RoutedEventArgs e) => OpenSettingsDialog();
+
+    private void OpenSettingsDialog()
+    {
+        var dialog = new SettingsDialog(_viewModel, _themeManager)
+        {
+            Owner = this
+        };
+        dialog.ShowDialog();
+    }
+
+    private void OnTileFavoriteButtonClick(object sender, RoutedEventArgs e)
+    {
+        // Stop click event from also triggering the outer tile's Connect action
+        e.Handled = true;
+        if (sender is FrameworkElement { Tag: ConnectionTileViewModel tile })
+        {
+            _viewModel.ToggleFavorite(tile.Id);
+        }
+    }
+
+    private void OnTileContextMenuOpened(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ContextMenu menu)
+        {
+            return;
+        }
+
+        if ((menu.PlacementTarget as FrameworkElement)?.DataContext is ConnectionTileViewModel targetTile)
+        {
+            menu.DataContext = targetTile;
+        }
+
+        if (menu.DataContext is not ConnectionTileViewModel tile)
+        {
+            return;
+        }
+
+        var moveRoot = menu.Items
+            .OfType<MenuItem>()
+            .FirstOrDefault(m => string.Equals(m.Tag as string, "MoveToGroupRoot", StringComparison.Ordinal));
+
+        if (moveRoot is null)
+        {
+            return;
+        }
+
+        moveRoot.Items.Clear();
+
+        var ungroupedItem = new MenuItem
+        {
+            Header = "(Ungrouped)",
+            IsCheckable = true,
+            IsChecked = string.IsNullOrEmpty(tile.GroupId)
+        };
+        ungroupedItem.Click += (_, _) => _viewModel.MoveConnectionToGroup(tile.Id, null);
+        moveRoot.Items.Add(ungroupedItem);
+
+        if (_viewModel.Groups.Count > 0)
+        {
+            moveRoot.Items.Add(new Separator());
+            foreach (var group in _viewModel.Groups)
+            {
+                var groupId = group.Id;
+                var item = new MenuItem
+                {
+                    Header = group.Name,
+                    IsCheckable = true,
+                    IsChecked = string.Equals(tile.GroupId, groupId, StringComparison.Ordinal)
+                };
+                item.Click += (_, _) => _viewModel.MoveConnectionToGroup(tile.Id, groupId);
+                moveRoot.Items.Add(item);
+            }
+        }
+    }
+
+    private static ConnectionTileViewModel? GetTileFromMenuItem(object sender)
+    {
+        return sender is MenuItem { DataContext: ConnectionTileViewModel tile } ? tile : null;
+    }
+
+    private void OnContextConnectClick(object sender, RoutedEventArgs e)
+    {
+        if (GetTileFromMenuItem(sender) is { } tile) _viewModel.LaunchConnection(tile);
+    }
+
+    private void OnContextEditClick(object sender, RoutedEventArgs e)
+    {
+        if (GetTileFromMenuItem(sender) is { } tile) OpenEditConnectionDialog(tile);
+    }
+
+    private void OnContextToggleFavoriteClick(object sender, RoutedEventArgs e)
+    {
+        if (GetTileFromMenuItem(sender) is { } tile) _viewModel.ToggleFavorite(tile.Id);
+    }
+
+    private void OnContextMoveUpClick(object sender, RoutedEventArgs e)
+    {
+        if (GetTileFromMenuItem(sender) is { } tile) _viewModel.MoveConnectionOrder(tile.Id, -1, tile.GroupId);
+    }
+
+    private void OnContextMoveDownClick(object sender, RoutedEventArgs e)
+    {
+        if (GetTileFromMenuItem(sender) is { } tile) _viewModel.MoveConnectionOrder(tile.Id, +1, tile.GroupId);
+    }
+
+    private void OnContextDuplicateClick(object sender, RoutedEventArgs e)
+    {
+        if (GetTileFromMenuItem(sender) is { } tile) _viewModel.DuplicateConnection(tile.Id);
+    }
+
+    private void OnContextCopyEndpointClick(object sender, RoutedEventArgs e)
+    {
+        if (GetTileFromMenuItem(sender) is { } tile)
+        {
+            try
+            {
+                Clipboard.SetText(tile.OriginalEndpoint);
+                _viewModel.NotifyEndpointCopied(tile.OriginalEndpoint);
+            }
+            catch
+            {
+                _viewModel.ShowStatus("Could not access the Windows clipboard.", StatusSeverity.Warning);
+            }
+        }
+    }
+
+    private void OnContextRemoveOrHideClick(object sender, RoutedEventArgs e)
+    {
+        if (GetTileFromMenuItem(sender) is not { } tile)
+        {
+            return;
+        }
+
+        if (!tile.IsDiscovered)
+        {
+            var confirm = MessageBox.Show(
+                this,
+                $"Delete '{tile.FriendlyName}' from RDPDeck?\n\nThis will not modify Windows Remote Desktop history or saved credentials.",
+                "Delete Connection",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+
+            if (confirm != MessageBoxResult.Yes)
+            {
+                return;
+            }
+        }
+
+        _viewModel.HideOrDeleteConnection(tile.Id);
+    }
+}
