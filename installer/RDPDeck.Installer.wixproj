@@ -1,0 +1,23 @@
+<Project Sdk="WixToolset.Sdk/5.0.2">
+  <PropertyGroup>
+    <OutputType>Package</OutputType>
+    <Cultures>en-US</Cultures>
+    <ProductVersion Condition="'$(ProductVersion)' == ''">0.1.0</ProductVersion>
+    <TargetArch Condition="'$(TargetArch)' == ''">x64</TargetArch>
+    <ExpectedNativeArch Condition="'$(ExpectedNativeArch)' == '' and '$(TargetArch)' == 'arm64'">ARM64</ExpectedNativeArch>
+    <ExpectedNativeArch Condition="'$(ExpectedNativeArch)' == ''">AMD64</ExpectedNativeArch>
+    <InstallerPlatform>$(TargetArch)</InstallerPlatform>
+    <OutputName Condition="'$(OutputName)' == ''">RDPDeck-win-$(TargetArch)</OutputName>
+    <!-- Pure per-user installation under LocalAppDataFolder triggers informational ICE91 warning only -->
+    <SuppressIces>ICE91</SuppressIces>
+    <DefineConstants>ProductVersion=$(ProductVersion);TargetArch=$(TargetArch);ExpectedNativeArch=$(ExpectedNativeArch);PayloadDir=$(PayloadDir)</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(GeneratedPayloadWxs)' != ''">
+    <Compile Include="$(GeneratedPayloadWxs)" Link="GeneratedPayload.wxs" />
+  </ItemGroup>
+</Project>

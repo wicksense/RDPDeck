@@ -1,0 +1,284 @@
+name: Windows MSI Installers
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'installer/**'
+      - 'scripts/build-installer.ps1'
+      - 'scripts/test-installer.ps1'
+      - '.github/workflows/installer.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'installer/**'
+      - 'scripts/build-installer.ps1'
+      - 'scripts/test-installer.ps1'
+      - '.github/workflows/installer.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Installer product version'
+        required: true
+        default: '0.1.0'
+      reviewed_run_id:
+        description: 'Reviewed CI run ID containing self-contained ZIPs'
+        required: true
+        default: '48240233846'
+      x64_artifact_id:
+        description: 'Exact reviewed x64 artifact ID'
+        required: true
+        default: '16254318019'
+      arm64_artifact_id:
+        description: 'Exact reviewed ARM64 artifact ID'
+        required: true
+        default: '16254496884'
+      expected_x64_zip_sha256:
+        description: 'Expected SHA-256 of RDPDeck-win-x64-self-contained.zip'
+        required: true
+        default: '516df19369672b90cd07f909f69e05357cec4f35e4eccac500ddc771d71ee4f9'
+      expected_arm64_zip_sha256:
+        description: 'Expected SHA-256 of RDPDeck-win-arm64-self-contained.zip'
+        required: true
+        default: '02b6219104c033080ff60d98562192d21fbf3b659e6e236f3c9e7451bfe6e188'
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  INSTALLER_VERSION: ${{ inputs.version || '0.1.0' }}
+  REVIEWED_RUN_ID: ${{ inputs.reviewed_run_id || '48240233846' }}
+  X64_ARTIFACT_ID: ${{ inputs.x64_artifact_id || '16254318019' }}
+  ARM64_ARTIFACT_ID: ${{ inputs.arm64_artifact_id || '16254496884' }}
+  EXPECTED_X64_ZIP_SHA256: ${{ inputs.expected_x64_zip_sha256 || '516df19369672b90cd07f909f69e05357cec4f35e4eccac500ddc771d71ee4f9' }}
+  EXPECTED_ARM64_ZIP_SHA256: ${{ inputs.expected_arm64_zip_sha256 || '02b6219104c033080ff60d98562192d21fbf3b659e6e236f3c9e7451bfe6e188' }}
+
+jobs:
+  build-msi-x64:
+    name: Build Native Windows x64 MSI (Reviewed Binaries)
+    runs-on: windows-latest
+    steps:
+      - name: Verify native x64 runner architecture
+        shell: pwsh
+        run: |
+          $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          $procArch = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
+          Write-Host "OSArchitecture=$osArch ProcessArchitecture=$procArch"
+          if ($osArch -ne [System.Runtime.InteropServices.Architecture]::X64 -or $procArch -ne [System.Runtime.InteropServices.Architecture]::X64) {
+            throw "Expected native X64 runner, got OS=$osArch Process=$procArch"
+          }
+
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup pinned .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Download exact reviewed win-x64 artifact (16254318019)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Path artifacts/reviewed-x64 -Force | Out-Null
+          $meta = gh api "repos/${{ github.repository }}/actions/artifacts/$env:X64_ARTIFACT_ID" | ConvertFrom-Json
+          Write-Host "Artifact ID=$($meta.id), Name=$($meta.name), RunID=$($meta.workflow_run.id), HeadSHA=$($meta.workflow_run.head_sha)"
+          if ([string]$meta.workflow_run.id -ne $env:REVIEWED_RUN_ID) {
+            throw "Artifact $env:X64_ARTIFACT_ID belongs to run $($meta.workflow_run.id), expected $env:REVIEWED_RUN_ID"
+          }
+          curl.exe -fsSL -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$env:X64_ARTIFACT_ID/zip" -o artifacts/reviewed-x64/artifact.zip
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download artifact $env:X64_ARTIFACT_ID" }
+          Expand-Archive -Path artifacts/reviewed-x64/artifact.zip -DestinationPath artifacts/reviewed-x64 -Force
+          Remove-Item artifacts/reviewed-x64/artifact.zip -Force
+
+      - name: Build and audit RDPDeck-win-x64.msi (without rebuilding app)
+        shell: pwsh
+        run: |
+          ./scripts/build-installer.ps1 `
+            -Rid win-x64 `
+            -PayloadZip artifacts/reviewed-x64/RDPDeck-win-x64-self-contained.zip `
+            -ExpectedZipSha256 $env:EXPECTED_X64_ZIP_SHA256 `
+            -Version $env:INSTALLER_VERSION `
+            -OutputDir artifacts/installers
+
+      - name: Upload unverified x64 MSI staging bundle
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: staging-msi-x64
+          path: |
+            artifacts/installers/RDPDeck-win-x64.msi
+            artifacts/installers/SHA256SUMS-installer-win-x64.txt
+            artifacts/installers/payload-manifest-win-x64.json
+          if-no-files-found: error
+          retention-days: 5
+
+  build-msi-arm64:
+    name: Build Native Windows ARM64 MSI (Reviewed Binaries)
+    runs-on: windows-11-arm
+    steps:
+      - name: Verify native ARM64 runner architecture
+        shell: pwsh
+        run: |
+          $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          $procArch = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
+          Write-Host "OSArchitecture=$osArch ProcessArchitecture=$procArch"
+          if ($osArch -ne [System.Runtime.InteropServices.Architecture]::Arm64 -or $procArch -ne [System.Runtime.InteropServices.Architecture]::Arm64) {
+            throw "Expected native ARM64 runner, got OS=$osArch Process=$procArch"
+          }
+
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup pinned .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Download exact reviewed win-arm64 artifact (16254496884)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Path artifacts/reviewed-arm64 -Force | Out-Null
+          $meta = gh api "repos/${{ github.repository }}/actions/artifacts/$env:ARM64_ARTIFACT_ID" | ConvertFrom-Json
+          Write-Host "Artifact ID=$($meta.id), Name=$($meta.name), RunID=$($meta.workflow_run.id), HeadSHA=$($meta.workflow_run.head_sha)"
+          if ([string]$meta.workflow_run.id -ne $env:REVIEWED_RUN_ID) {
+            throw "Artifact $env:ARM64_ARTIFACT_ID belongs to run $($meta.workflow_run.id), expected $env:REVIEWED_RUN_ID"
+          }
+          curl.exe -fsSL -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$env:ARM64_ARTIFACT_ID/zip" -o artifacts/reviewed-arm64/artifact.zip
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download artifact $env:ARM64_ARTIFACT_ID" }
+          Expand-Archive -Path artifacts/reviewed-arm64/artifact.zip -DestinationPath artifacts/reviewed-arm64 -Force
+          Remove-Item artifacts/reviewed-arm64/artifact.zip -Force
+
+      - name: Build and audit RDPDeck-win-arm64.msi (without rebuilding app)
+        shell: pwsh
+        run: |
+          ./scripts/build-installer.ps1 `
+            -Rid win-arm64 `
+            -PayloadZip artifacts/reviewed-arm64/RDPDeck-win-arm64-self-contained.zip `
+            -ExpectedZipSha256 $env:EXPECTED_ARM64_ZIP_SHA256 `
+            -Version $env:INSTALLER_VERSION `
+            -OutputDir artifacts/installers
+
+      - name: Upload unverified ARM64 MSI staging bundle
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: staging-msi-arm64
+          path: |
+            artifacts/installers/RDPDeck-win-arm64.msi
+            artifacts/installers/SHA256SUMS-installer-win-arm64.txt
+            artifacts/installers/payload-manifest-win-arm64.json
+          if-no-files-found: error
+          retention-days: 5
+
+  verify-msi-x64:
+    name: Verify x64 MSI & Wrong-Arch Refusal (Windows x64)
+    runs-on: windows-latest
+    needs: [ build-msi-x64, build-msi-arm64 ]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup pinned .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Download built MSIs and exact reviewed x64 ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Path artifacts/verify, artifacts/reviewed-x64 -Force | Out-Null
+          gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name staging-msi-x64 --dir artifacts/verify/x64
+          gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name staging-msi-arm64 --dir artifacts/verify/arm64
+          curl.exe -fsSL -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$env:X64_ARTIFACT_ID/zip" -o artifacts/reviewed-x64/artifact.zip
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download artifact $env:X64_ARTIFACT_ID" }
+          Expand-Archive -Path artifacts/reviewed-x64/artifact.zip -DestinationPath artifacts/reviewed-x64 -Force
+          Remove-Item artifacts/reviewed-x64/artifact.zip -Force
+
+      - name: Run full standard-user MSI verification suite on Windows x64
+        shell: pwsh
+        run: |
+          ./scripts/test-installer.ps1 `
+            -Rid win-x64 `
+            -MsiPath artifacts/verify/x64/RDPDeck-win-x64.msi `
+            -WrongArchMsiPath artifacts/verify/arm64/RDPDeck-win-arm64.msi `
+            -PayloadManifestPath artifacts/verify/x64/payload-manifest-win-x64.json `
+            -ReviewedPayloadZip artifacts/reviewed-x64/RDPDeck-win-x64-self-contained.zip `
+            -ExpectedZipSha256 $env:EXPECTED_X64_ZIP_SHA256
+
+  verify-msi-arm64:
+    name: Verify ARM64 MSI & x64 Refusal (Native Windows ARM64)
+    runs-on: windows-11-arm
+    needs: [ build-msi-x64, build-msi-arm64 ]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup pinned .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Download built MSIs and exact reviewed ARM64 ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Path artifacts/verify, artifacts/reviewed-arm64 -Force | Out-Null
+          gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name staging-msi-x64 --dir artifacts/verify/x64
+          gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name staging-msi-arm64 --dir artifacts/verify/arm64
+          curl.exe -fsSL -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$env:ARM64_ARTIFACT_ID/zip" -o artifacts/reviewed-arm64/artifact.zip
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download artifact $env:ARM64_ARTIFACT_ID" }
+          Expand-Archive -Path artifacts/reviewed-arm64/artifact.zip -DestinationPath artifacts/reviewed-arm64 -Force
+          Remove-Item artifacts/reviewed-arm64/artifact.zip -Force
+
+      - name: Run full standard-user MSI verification suite on native Windows ARM64
+        shell: pwsh
+        run: |
+          ./scripts/test-installer.ps1 `
+            -Rid win-arm64 `
+            -MsiPath artifacts/verify/arm64/RDPDeck-win-arm64.msi `
+            -WrongArchMsiPath artifacts/verify/x64/RDPDeck-win-x64.msi `
+            -PayloadManifestPath artifacts/verify/arm64/payload-manifest-win-arm64.json `
+            -ReviewedPayloadZip artifacts/reviewed-arm64/RDPDeck-win-arm64-self-contained.zip `
+            -ExpectedZipSha256 $env:EXPECTED_ARM64_ZIP_SHA256
+
+  publish-verified-installers:
+    name: Publish Verified MSI Installer Artifacts & SHA-256 Checksums
+    runs-on: ubuntu-latest
+    needs: [ verify-msi-x64, verify-msi-arm64 ]
+    steps:
+      - name: Assemble verified MSI artifacts and combined SHA-256 checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p artifacts/final-installers
+          gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name staging-msi-x64 --dir artifacts/final-installers
+          gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name staging-msi-arm64 --dir artifacts/final-installers
+          (
+            cd artifacts/final-installers
+            sha256sum RDPDeck-win-x64.msi RDPDeck-win-arm64.msi > SHA256SUMS-installers.txt
+            cat SHA256SUMS-installers.txt
+          )
+
+      - name: Upload verified Windows MSI installers artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: rdpdeck-windows-installers
+          path: |
+            artifacts/final-installers/RDPDeck-win-x64.msi
+            artifacts/final-installers/RDPDeck-win-arm64.msi
+            artifacts/final-installers/SHA256SUMS-installers.txt
+            artifacts/final-installers/SHA256SUMS-installer-win-x64.txt
+            artifacts/final-installers/SHA256SUMS-installer-win-arm64.txt
+          if-no-files-found: error

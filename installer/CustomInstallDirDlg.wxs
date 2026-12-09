@@ -1,0 +1,54 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <UI>
+      <Dialog Id="CustomInstallDirDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="!(loc.InstallDirDlgDescription)" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes" Text="!(loc.InstallDirDlgTitle)" />
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+
+        <Control Id="FolderLabel" Type="Text" X="20" Y="58" Width="320" Height="24" NoPrefix="yes" Text="!(loc.InstallDirDlgFolderLabel)" />
+        <Control Id="Folder" Type="PathEdit" X="20" Y="86" Width="264" Height="18" Property="WIXUI_INSTALLDIR" Indirect="yes" />
+        <Control Id="ChangeFolder" Type="PushButton" X="290" Y="86" Width="56" Height="18" Text="!(loc.InstallDirDlgChange)" />
+
+        <Control Id="OptionsLabel" Type="Text" X="20" Y="120" Width="320" Height="14" NoPrefix="yes" Text="{\WixUI_Font_Title}Options" />
+
+        <Control Id="DesktopShortcutCheckBox"
+                 Type="CheckBox"
+                 X="20"
+                 Y="138"
+                 Width="320"
+                 Height="18"
+                 Property="INSTALL_DESKTOP_SHORTCUT"
+                 CheckBoxValue="1"
+                 Text="Create a desktop shortcut" />
+
+        <Control Id="StartupCheckBox"
+                 Type="CheckBox"
+                 X="20"
+                 Y="158"
+                 Width="320"
+                 Height="18"
+                 Property="INSTALL_STARTUP"
+                 CheckBoxValue="1"
+                 Text="Launch RDPDeck automatically at Windows sign-in (current user only)" />
+
+        <Control Id="DataPreservationNote"
+                 Type="Text"
+                 X="20"
+                 Y="190"
+                 Width="326"
+                 Height="34"
+                 NoPrefix="yes"
+                 Text="Per-user installation without administrator privileges. Existing RDPDeck configuration and local backups under %LOCALAPPDATA%\RDPDeck\ are always preserved." />
+      </Dialog>
+    </UI>
+  </Fragment>
+</Wix>

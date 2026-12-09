@@ -1,0 +1,247 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="RDPDeck"
+           Manufacturer="RDPDeck Contributors"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="E3F84C6A-7B21-4D8F-9C42-6E5A8B1F3D90"
+           Scope="perUser"
+           InstallerVersion="500"
+           Compressed="yes">
+
+    <SummaryInformation Description="RDPDeck ($(var.TargetArch)) — Lightweight Windows Remote Desktop Connection Organizer and Launcher"
+                        Comments="Per-user native $(var.TargetArch) Windows installer bundling the .NET 10 Desktop Runtime for offline use." />
+
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of [ProductName] is already installed."
+                  AllowSameVersionUpgrades="yes" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!--
+      Native host architecture check using standard MSI AppSearch / RegLocator (zero custom action DLLs).
+      Prevents accidental x64 MSI installation under emulation on Windows 11 ARM64, as well as wrong-arch
+      installation on x64. HKLM\SYSTEM is shared across architectures and readable by standard users.
+    -->
+    <Property Id="NATIVE_HOST_ARCH" Secure="yes">
+      <RegistrySearch Id="NativeHostArchSearch"
+                      Root="HKLM"
+                      Key="SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+                      Name="PROCESSOR_ARCHITECTURE"
+                      Type="raw" />
+    </Property>
+
+    <Launch Condition="Installed OR (NATIVE_HOST_ARCH = &quot;$(var.ExpectedNativeArch)&quot;)"
+            Message="This RDPDeck ($(var.TargetArch)) installer cannot be installed on this processor architecture (detected: [NATIVE_HOST_ARCH]). Please download the native installer package matching your Windows architecture." />
+
+    <!-- Remember prior per-user installation directory and optional preferences for upgrades and uninstall -->
+    <Property Id="REMEMBERED_INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="RememberedInstallFolderSearch"
+                      Root="HKCU"
+                      Key="Software\RDPDeck\Installer"
+                      Name="InstallFolder"
+                      Type="raw" />
+    </Property>
+
+    <Property Id="REMEMBERED_DESKTOP_SHORTCUT" Secure="yes">
+      <RegistrySearch Id="RememberedDesktopShortcutSearch"
+                      Root="HKCU"
+                      Key="Software\RDPDeck\Installer"
+                      Name="DesktopShortcut"
+                      Type="raw" />
+    </Property>
+
+    <Property Id="REMEMBERED_STARTUP" Secure="yes">
+      <RegistrySearch Id="RememberedStartupSearch"
+                      Root="HKCU"
+                      Key="Software\RDPDeck\Installer"
+                      Name="StartupEnabled"
+                      Type="raw" />
+    </Property>
+
+    <Property Id="EXISTING_STARTUP_VALUE" Secure="yes">
+      <RegistrySearch Id="ExistingStartupValueSearch"
+                      Root="HKCU"
+                      Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                      Name="RDPDeck"
+                      Type="raw" />
+    </Property>
+
+    <!-- User-configurable optional properties (both disabled/empty by default) -->
+    <Property Id="INSTALL_DESKTOP_SHORTCUT" Secure="yes" />
+    <Property Id="INSTALL_STARTUP" Secure="yes" />
+
+    <!-- Preserve user-chosen install directory across upgrades/repairs/uninstalls unless overridden on CLI -->
+    <SetProperty Id="INSTALLFOLDER"
+                 Value="[REMEMBERED_INSTALLFOLDER]"
+                 After="AppSearch"
+                 Sequence="both"
+                 Condition="REMEMBERED_INSTALLFOLDER AND NOT INSTALLFOLDER" />
+
+    <!-- Preserve desktop shortcut choice on upgrade unless explicitly specified on CLI -->
+    <SetProperty Id="INSTALL_DESKTOP_SHORTCUT"
+                 Value="1"
+                 After="FindRelatedProducts"
+                 Sequence="both"
+                 Condition="WIX_UPGRADE_DETECTED AND NOT INSTALL_DESKTOP_SHORTCUT AND REMEMBERED_DESKTOP_SHORTCUT = &quot;1&quot;" />
+
+    <!-- Preserve startup choice on upgrade ONLY if startup is still active in HKCU\...\Run -->
+    <SetProperty Id="INSTALL_STARTUP"
+                 Value="1"
+                 After="FindRelatedProducts"
+                 Sequence="both"
+                 Condition="WIX_UPGRADE_DETECTED AND NOT INSTALL_STARTUP AND REMEMBERED_STARTUP = &quot;1&quot; AND EXISTING_STARTUP_VALUE" />
+
+    <!-- Windows Installed Apps (per-user Add/Remove Programs) metadata -->
+    <Icon Id="RDPDeckIcon" SourceFile="Assets\rdpdeck.ico" />
+    <Property Id="ARPPRODUCTICON" Value="RDPDeckIcon" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/wicksense/RDPDeck" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/wicksense/RDPDeck" />
+    <Property Id="ARPCOMMENTS" Value="Lightweight Windows Remote Desktop Connection organizer and launcher ($(var.TargetArch))" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <!-- UI customization properties -->
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+    <Property Id="WIXUI_DONTVALIDATEPATH" Value="1" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch RDPDeck" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <WixVariable Id="WixUILicenseRtf" Value="License.rtf" />
+
+    <!-- Built-in MSI Type 18 action to launch the installed RDPDeck.exe when ExitDialog checkbox is checked -->
+    <CustomAction Id="LaunchApplication"
+                  FileRef="RDPDeckExe"
+                  ExeCommand=""
+                  Execute="immediate"
+                  Impersonate="yes"
+                  Return="asyncNoWait" />
+
+    <!--
+      Narrowly scoped uninstall cleanup for app-enabled startup registration:
+      When the user installed with INSTALL_STARTUP unchecked (default), later enabled startup inside
+      RDPDeck Settings (writing HKCU\...\Run\RDPDeck = "<INSTALLFOLDER>RDPDeck.exe"), and then uninstalls
+      RDPDeck, remove HKCU\...\Run\RDPDeck ONLY if its current value matches this exact installed executable.
+      Never runs if Run\RDPDeck points to a portable installation in another directory, never runs during
+      upgrades, and interpolates zero dynamic values into ExeCommand.
+    -->
+    <SetProperty Id="EXPECTED_STARTUP_VALUE"
+                 Value="&quot;[INSTALLFOLDER]RDPDeck.exe&quot;"
+                 After="CostFinalize"
+                 Sequence="execute" />
+
+    <SetProperty Id="REG_EXE_PATH"
+                 Value="[System64Folder]reg.exe"
+                 After="CostFinalize"
+                 Sequence="execute" />
+
+    <CustomAction Id="CleanupAppStartupRegistration"
+                  Property="REG_EXE_PATH"
+                  ExeCommand="delete &quot;HKCU\Software\Microsoft\Windows\CurrentVersion\Run&quot; /v &quot;RDPDeck&quot; /f"
+                  Execute="deferred"
+                  Impersonate="yes"
+                  Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="CleanupAppStartupRegistration"
+              After="RemoveRegistryValues"
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND (?StartupRegistrationComponent&lt;&gt;3) AND (EXISTING_STARTUP_VALUE ~= EXPECTED_STARTUP_VALUE)" />
+    </InstallExecuteSequence>
+
+    <!--
+      Per-user directory layout: %LOCALAPPDATA%\Programs\RDPDeck\
+      User configuration and backups in %LOCALAPPDATA%\RDPDeck\ are intentionally untouched by this MSI.
+    -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="LocalProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="RDPDeck" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="MainFeature"
+             Title="RDPDeck"
+             Description="RDPDeck application and bundled .NET 10 Desktop Runtime ($(var.TargetArch))."
+             Level="1"
+             Absent="disallow">
+      <ComponentGroupRef Id="PayloadComponents" />
+      <ComponentRef Id="InstallerMetadataComponent" />
+      <ComponentRef Id="StartMenuShortcutComponent" />
+      <ComponentRef Id="DesktopShortcutComponent" />
+      <ComponentRef Id="StartupRegistrationComponent" />
+    </Feature>
+
+    <UIRef Id="RDPDeck_InstallUI" />
+  </Package>
+
+  <Fragment>
+    <!-- Installer metadata & empty directory cleanup on uninstall -->
+    <Component Id="InstallerMetadataComponent"
+               Directory="INSTALLFOLDER"
+               Guid="6B1C9E24-4A73-4F81-9E12-2A7D6C8B4101">
+      <RegistryKey Root="HKCU" Key="Software\RDPDeck\Installer">
+        <RegistryValue Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        <RegistryValue Name="Architecture" Type="string" Value="$(var.TargetArch)" />
+        <RegistryValue Name="Version" Type="string" Value="$(var.ProductVersion)" />
+      </RegistryKey>
+      <RemoveRegistryKey Root="HKCU" Key="Software\RDPDeck\Installer" Action="removeOnUninstall" />
+      <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+      <RemoveFolder Id="RemoveLocalProgramsFolder" Directory="LocalProgramsFolder" On="uninstall" />
+    </Component>
+
+    <!-- Start Menu shortcut (always installed, removed cleanly on uninstall) -->
+    <Component Id="StartMenuShortcutComponent"
+               Directory="ProgramMenuFolder"
+               Guid="6B1C9E24-4A73-4F81-9E12-2A7D6C8B4102">
+      <Shortcut Id="StartMenuShortcut"
+                Name="RDPDeck"
+                Description="Lightweight Windows Remote Desktop Connection organizer and launcher"
+                Target="[#RDPDeckExe]"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="RDPDeckIcon"
+                Advertise="no" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\RDPDeck\Installer"
+                     Name="StartMenuShortcut"
+                     Type="string"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+    <!-- Optional Desktop shortcut (disabled by default; enable via UI checkbox or INSTALL_DESKTOP_SHORTCUT=1) -->
+    <Component Id="DesktopShortcutComponent"
+               Directory="DesktopFolder"
+               Guid="6B1C9E24-4A73-4F81-9E12-2A7D6C8B4103"
+               Condition="INSTALL_DESKTOP_SHORTCUT = 1">
+      <Shortcut Id="DesktopShortcut"
+                Name="RDPDeck"
+                Description="Lightweight Windows Remote Desktop Connection organizer and launcher"
+                Target="[#RDPDeckExe]"
+                WorkingDirectory="INSTALLFOLDER"
+                Icon="RDPDeckIcon"
+                Advertise="no" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\RDPDeck\Installer"
+                     Name="DesktopShortcut"
+                     Type="string"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+
+    <!-- Optional Windows sign-in startup registration (disabled by default; matches WindowsStartupManager format) -->
+    <Component Id="StartupRegistrationComponent"
+               Directory="INSTALLFOLDER"
+               Guid="6B1C9E24-4A73-4F81-9E12-2A7D6C8B4104"
+               Condition="INSTALL_STARTUP = 1">
+      <RegistryValue Root="HKCU"
+                     Key="Software\RDPDeck\Installer"
+                     Name="StartupEnabled"
+                     Type="string"
+                     Value="1"
+                     KeyPath="yes" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                     Name="RDPDeck"
+                     Type="string"
+                     Value="&quot;[#RDPDeckExe]&quot;" />
+    </Component>
+  </Fragment>
+</Wix>
