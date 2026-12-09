@@ -46,7 +46,7 @@ public sealed class RdcHistoryManager
             var current = _registryStore.ReadMruValues();
             return RdcMruMatcher.FindMatches(current, parsed.Endpoint);
         }
-        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException)
+        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException or PlatformNotSupportedException or DllNotFoundException or EntryPointNotFoundException)
         {
             return [];
         }
@@ -140,10 +140,12 @@ public sealed class RdcHistoryManager
                 Message: "Permission denied while reading Windows RDC history.",
                 ErrorDetail: ex.Message);
         }
-        catch (IOException ex)
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or PlatformNotSupportedException or DllNotFoundException or EntryPointNotFoundException)
         {
             return new RdcHistoryDeleteResult(
-                Outcome: RdcHistoryDeleteOutcome.Failed,
+                Outcome: ex is PlatformNotSupportedException or DllNotFoundException or EntryPointNotFoundException
+                    ? RdcHistoryDeleteOutcome.TransactionalUnavailable
+                    : RdcHistoryDeleteOutcome.Failed,
                 DeletedEntries: [],
                 FailedEntries: [],
                 BackupFilePath: null,
@@ -272,8 +274,11 @@ public sealed class RdcHistoryManager
                     continue;
                 }
 
-                // Re-validate value immediately prior to deletion
-                if (!RdcMruMatcher.IsExactEndpointMatch(target, probe.Value.RawValue))
+                // Re-validate exact backed-up value name, raw string (ordinal), value kind, and target endpoint
+                if (!string.Equals(probe.Value.ValueName, candidate.ValueName, StringComparison.Ordinal)
+                    || !string.Equals(probe.Value.RawValue, candidate.RawValue, StringComparison.Ordinal)
+                    || probe.Value.ValueKind != candidate.ValueKind
+                    || !RdcMruMatcher.IsExactEndpointMatch(target, probe.Value.RawValue))
                 {
                     skippedChangedConcurrently++;
                     continue;
@@ -310,19 +315,18 @@ public sealed class RdcHistoryManager
 
         if (deleted.Count == 0 && failures.Count == 0)
         {
-            var detail = skippedChangedConcurrently > 0
-                ? "The matching MRU entries changed concurrently before deletion, so no unrelated values were modified."
-                : "Matching MRU entries were already removed concurrently.";
+            if (skippedChangedConcurrently > 0)
+            {
+                return new RdcHistoryDeleteResult(
+                    Outcome: RdcHistoryDeleteOutcome.ConcurrencyConflict,
+                    DeletedEntries: deleted,
+                    FailedEntries: failures,
+                    BackupFilePath: backupPath,
+                    VerificationPassed: false,
+                    Message: "The matching MRU entries changed concurrently before deletion, so no unrelated values were modified.");
+            }
 
-            return new RdcHistoryDeleteResult(
-                Outcome: skippedChangedConcurrently > 0
-                    ? RdcHistoryDeleteOutcome.ConcurrencyConflict
-                    : RdcHistoryDeleteOutcome.NothingToDelete,
-                DeletedEntries: deleted,
-                FailedEntries: failures,
-                BackupFilePath: backupPath,
-                VerificationPassed: true,
-                Message: detail);
+            return VerifyNothingRemainsResult(target, backupPath, "Matching MRU entries were already removed concurrently.");
         }
 
         // 4. Verify resulting registry state before reporting success
@@ -400,20 +404,58 @@ public sealed class RdcHistoryManager
         IReadOnlyList<RdcMruRegistryValue> matches,
         string backupPath)
     {
-        var atomic = txStore.TryDeleteMatchingEntriesAtomically(target, matches);
+        AtomicMruDeleteResult atomic;
+        try
+        {
+            atomic = txStore.TryDeleteMatchingEntriesAtomically(target, matches);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or PlatformNotSupportedException)
+        {
+            // Fail closed — NEVER fall back silently to non-transactional deletion!
+            return new RdcHistoryDeleteResult(
+                Outcome: RdcHistoryDeleteOutcome.TransactionalUnavailable,
+                DeletedEntries: [],
+                FailedEntries: [],
+                BackupFilePath: backupPath,
+                VerificationPassed: false,
+                Message: "Windows Transactional Registry (TxR) API is unavailable; removal aborted without modifying the registry.",
+                ErrorDetail: ex.Message);
+        }
+        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException)
+        {
+            return new RdcHistoryDeleteResult(
+                Outcome: RdcHistoryDeleteOutcome.PermissionDenied,
+                DeletedEntries: [],
+                FailedEntries: [],
+                BackupFilePath: backupPath,
+                VerificationPassed: false,
+                Message: "Permission denied while removing Windows RDC history entries transactionally.",
+                ErrorDetail: ex.Message);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
+        {
+            return new RdcHistoryDeleteResult(
+                Outcome: RdcHistoryDeleteOutcome.Failed,
+                DeletedEntries: [],
+                FailedEntries: [],
+                BackupFilePath: backupPath,
+                VerificationPassed: false,
+                Message: "Failed to remove Windows RDC history entries transactionally.",
+                ErrorDetail: ex.Message);
+        }
+
         switch (atomic.Status)
         {
             case AtomicMruMutationStatus.Committed:
                 break;
 
             case AtomicMruMutationStatus.NothingToDelete:
-                return new RdcHistoryDeleteResult(
-                    Outcome: RdcHistoryDeleteOutcome.NothingToDelete,
-                    DeletedEntries: [],
-                    FailedEntries: [],
-                    BackupFilePath: backupPath,
-                    VerificationPassed: true,
-                    Message: atomic.ErrorDetail ?? "Matching MRU entries were already removed concurrently.");
+                // Recheck live registry before reporting completion: if the target moved to another
+                // MRU slot, report ConcurrencyConflict (VerificationPassed = false) instead of false completion.
+                return VerifyNothingRemainsResult(
+                    target,
+                    backupPath,
+                    atomic.ErrorDetail ?? "Matching MRU entries were already removed concurrently.");
 
             case AtomicMruMutationStatus.ConflictDetected:
                 return new RdcHistoryDeleteResult(
@@ -486,7 +528,7 @@ public sealed class RdcHistoryManager
                 verificationPassed = true;
             }
         }
-        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException)
+        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException or ObjectDisposedException or PlatformNotSupportedException or DllNotFoundException or EntryPointNotFoundException)
         {
             verificationPassed = false;
             verificationError = $"Could not verify registry state after transactional commit: {ex.Message}";
@@ -512,6 +554,49 @@ public sealed class RdcHistoryManager
             BackupFilePath: backupPath,
             VerificationPassed: true,
             Message: $"Atomically removed {atomic.DeletedEntries.Count} Windows RDC history {word} (backup saved).");
+    }
+
+    private RdcHistoryDeleteResult VerifyNothingRemainsResult(
+        ParsedEndpoint target,
+        string backupPath,
+        string nothingToDeleteMessage)
+    {
+        try
+        {
+            var liveAfter = _registryStore.ReadMruValues();
+            var remainingMatches = RdcMruMatcher.FindMatches(liveAfter, target);
+            if (remainingMatches.Count > 0)
+            {
+                var slots = string.Join(", ", remainingMatches.Select(m => m.ValueName));
+                return new RdcHistoryDeleteResult(
+                    Outcome: RdcHistoryDeleteOutcome.ConcurrencyConflict,
+                    DeletedEntries: [],
+                    FailedEntries: [],
+                    BackupFilePath: backupPath,
+                    VerificationPassed: false,
+                    Message: $"Matching Windows RDC history entry moved to different MRU slot(s) ({slots}) while removal was in progress. Retry removal.",
+                    ErrorDetail: $"Staged slot(s) disappeared before deletion, but matching entry(ies) remain in {slots}.");
+            }
+        }
+        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException or ObjectDisposedException or PlatformNotSupportedException or DllNotFoundException or EntryPointNotFoundException)
+        {
+            return new RdcHistoryDeleteResult(
+                Outcome: RdcHistoryDeleteOutcome.VerificationFailed,
+                DeletedEntries: [],
+                FailedEntries: [],
+                BackupFilePath: backupPath,
+                VerificationPassed: false,
+                Message: "Could not verify that matching Windows RDC history entries were removed.",
+                ErrorDetail: ex.Message);
+        }
+
+        return new RdcHistoryDeleteResult(
+            Outcome: RdcHistoryDeleteOutcome.NothingToDelete,
+            DeletedEntries: [],
+            FailedEntries: [],
+            BackupFilePath: backupPath,
+            VerificationPassed: true,
+            Message: nothingToDeleteMessage);
     }
 
     public RdcHistoryRestoreResult RestoreBackup(RdcHistoryBackupDocument backup)
@@ -605,7 +690,27 @@ public sealed class RdcHistoryManager
 
             if (txStore is not null)
             {
-                var atomic = txStore.TryRestoreEntryIfAbsentAtomically(entry, parsed.Endpoint);
+                AtomicMruRestoreResult atomic;
+                try
+                {
+                    atomic = txStore.TryRestoreEntryIfAbsentAtomically(entry, parsed.Endpoint);
+                }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or PlatformNotSupportedException)
+                {
+                    errors.Add($"Windows Transactional Registry API is unavailable while restoring '{entry.ValueName}': {ex.Message}");
+                    break;
+                }
+                catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException)
+                {
+                    errors.Add($"Permission denied restoring '{entry.ValueName}': {ex.Message}");
+                    continue;
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
+                {
+                    errors.Add($"Failed to restore '{entry.ValueName}': {ex.Message}");
+                    continue;
+                }
+
                 switch (atomic.Status)
                 {
                     case AtomicMruMutationStatus.Committed:
@@ -648,7 +753,8 @@ public sealed class RdcHistoryManager
                 switch (probe.State)
                 {
                     case RdcMruSlotState.SupportedValue when probe.Value is not null:
-                        if (RdcMruMatcher.IsExactEndpointMatch(parsed.Endpoint, probe.Value.RawValue))
+                        if (string.Equals(probe.Value.RawValue, entry.EndpointValue, StringComparison.Ordinal)
+                            && probe.Value.ValueKind == entry.ValueKind)
                         {
                             skippedIdentical++;
                             continue;

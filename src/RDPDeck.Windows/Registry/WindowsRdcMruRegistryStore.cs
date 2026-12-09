@@ -188,150 +188,200 @@ public sealed class WindowsRdcMruRegistryStore : IRdcMruRegistryStore, ITransact
             EnsureValidMruValueName(candidate.ValueName, out _);
         }
 
-        if (!WindowsTransactionalRegistry.TryBeginTransaction("RDPDeck MRU Delete", out var tx, out var beginErr))
+        try
         {
-            return new AtomicMruDeleteResult(
-                AtomicMruMutationStatus.TransactionalUnavailable,
-                [],
-                $"CreateTransaction failed with Win32 error {beginErr}.");
-        }
-
-        using (tx)
-        {
-            if (!WindowsTransactionalRegistry.TryOpenCurrentUserSubKeyTransacted(
-                    tx,
-                    _defaultKeyPath,
-                    WindowsTransactionalRegistry.KeyReadWrite,
-                    out var txKey,
-                    out var openErr))
+            if (!WindowsTransactionalRegistry.TryBeginTransaction("RDPDeck MRU Delete", out var tx, out var beginErr))
             {
-                return openErr switch
-                {
-                    WindowsTransactionalRegistry.ErrorFileNotFound => new AtomicMruDeleteResult(
-                        AtomicMruMutationStatus.NothingToDelete,
-                        [],
-                        "Windows RDC Default registry key does not exist."),
-                    5 => new AtomicMruDeleteResult(
-                        AtomicMruMutationStatus.PermissionDenied,
-                        [],
-                        $"Access denied opening '{DefaultKeyDisplayPath}' (Win32 error 5)."),
-                    6800 => new AtomicMruDeleteResult(
-                        AtomicMruMutationStatus.ConflictDetected,
-                        [],
-                        "Registry key is currently reserved by another transaction (Win32 error 6800)."),
-                    WindowsTransactionalRegistry.ErrorRmNotActive => new AtomicMruDeleteResult(
-                        AtomicMruMutationStatus.TransactionalUnavailable,
-                        [],
-                        $"Registry transaction resource manager is not active on this hive (Win32 error {openErr})."),
-                    _ => new AtomicMruDeleteResult(
-                        IsTransactionSubsystemError(openErr) ? AtomicMruMutationStatus.TransactionalUnavailable : AtomicMruMutationStatus.Failed,
-                        [],
-                        $"RegOpenKeyTransactedW failed with Win32 error {openErr}.")
-                };
+                return new AtomicMruDeleteResult(
+                    AtomicMruMutationStatus.TransactionalUnavailable,
+                    [],
+                    $"CreateTransaction failed with Win32 error {beginErr}.");
             }
 
-            var verifiedDeleted = new List<RdcMruRegistryValue>();
-            using (txKey)
+            using (tx)
             {
-                var currentNames = txKey.GetValueNames();
-                var enlisted = new List<(string ExactName, int Index)>();
-                var enlistedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-                // Step 1 (Enlist-First): Delete candidate values inside the isolated transaction
-                // BEFORE reading live state so the Windows Configuration Manager enlists a write UoW
-                // on the Default key. Any concurrent non-transacted write will now abort this tx (6704).
-                foreach (var candidate in candidates)
+                if (!WindowsTransactionalRegistry.TryOpenCurrentUserSubKeyTransacted(
+                        tx,
+                        _defaultKeyPath,
+                        WindowsTransactionalRegistry.KeyReadWrite,
+                        out var txKey,
+                        out var openErr))
                 {
-                    var exactName = currentNames.FirstOrDefault(n =>
-                        string.Equals(n, candidate.ValueName, StringComparison.OrdinalIgnoreCase));
-                    if (exactName is null || !enlistedSet.Add(exactName))
+                    return openErr switch
                     {
-                        continue;
+                        WindowsTransactionalRegistry.ErrorFileNotFound => new AtomicMruDeleteResult(
+                            AtomicMruMutationStatus.NothingToDelete,
+                            [],
+                            "Windows RDC Default registry key does not exist."),
+                        5 => new AtomicMruDeleteResult(
+                            AtomicMruMutationStatus.PermissionDenied,
+                            [],
+                            $"Access denied opening '{DefaultKeyDisplayPath}' (Win32 error 5)."),
+                        6800 => new AtomicMruDeleteResult(
+                            AtomicMruMutationStatus.ConflictDetected,
+                            [],
+                            "Registry key is currently reserved by another transaction (Win32 error 6800)."),
+                        WindowsTransactionalRegistry.ErrorRmNotActive => new AtomicMruDeleteResult(
+                            AtomicMruMutationStatus.TransactionalUnavailable,
+                            [],
+                            $"Registry transaction resource manager is not active on this hive (Win32 error {openErr})."),
+                        _ => new AtomicMruDeleteResult(
+                            IsTransactionSubsystemError(openErr) ? AtomicMruMutationStatus.TransactionalUnavailable : AtomicMruMutationStatus.Failed,
+                            [],
+                            $"RegOpenKeyTransactedW failed with Win32 error {openErr}.")
+                    };
+                }
+
+                var verifiedDeleted = new List<RdcMruRegistryValue>();
+                using (txKey)
+                {
+                    var currentNames = txKey.GetValueNames();
+                    var enlisted = new List<(string ExactName, int Index, RdcMruRegistryValue ExpectedCandidate)>();
+                    var enlistedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                    // Step 1 (Enlist-First): Delete ONLY the explicitly backed-up candidate values inside
+                    // the isolated transaction BEFORE reading live state so the Windows Configuration Manager
+                    // enlists a write UoW on the Default key. Any concurrent non-transacted write will now
+                    // abort this tx (6704). Never silently expand to newly discovered MRU entries.
+                    foreach (var candidate in candidates)
+                    {
+                        var exactName = currentNames.FirstOrDefault(n =>
+                            string.Equals(n, candidate.ValueName, StringComparison.OrdinalIgnoreCase));
+                        if (exactName is null || !enlistedSet.Add(exactName))
+                        {
+                            continue;
+                        }
+
+                        EnsureValidMruValueName(exactName, out var index);
+
+                        try
+                        {
+                            txKey.DeleteValue(exactName, throwOnMissingValue: true);
+                            enlisted.Add((exactName, index, candidate));
+                        }
+                        catch (ArgumentException)
+                        {
+                            // Value disappeared concurrently before enlistment
+                            continue;
+                        }
+                        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException)
+                        {
+                            WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
+                            return new AtomicMruDeleteResult(AtomicMruMutationStatus.PermissionDenied, [], ex.Message);
+                        }
+                        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+                        {
+                            WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
+                            return new AtomicMruDeleteResult(AtomicMruMutationStatus.ConflictDetected, [], ex.Message);
+                        }
                     }
 
-                    EnsureValidMruValueName(exactName, out var index);
+                    if (enlisted.Count == 0)
+                    {
+                        WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
+                        return new AtomicMruDeleteResult(
+                            AtomicMruMutationStatus.NothingToDelete,
+                            [],
+                            "Staged MRU candidate entries were no longer present at enlistment.");
+                    }
 
+                    // Step 2 (Live Committed Verification): Read the live global registry via a
+                    // non-transacted read-only handle (which does NOT abort the transaction) and confirm
+                    // EVERY enlisted slot still matches its EXACT backed-up value name (ordinal),
+                    // exact raw string (ordinal), exact registry value kind, and target endpoint.
+                    // Normalized equivalence alone is insufficient: any difference aborts & rolls back all.
+                    RegistryKey? liveReadKey;
                     try
                     {
-                        txKey.DeleteValue(exactName, throwOnMissingValue: true);
-                        enlisted.Add((exactName, index));
-                    }
-                    catch (ArgumentException)
-                    {
-                        // Value disappeared concurrently before enlistment
-                        continue;
+                        liveReadKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(_defaultKeyPath, writable: false);
                     }
                     catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException)
                     {
                         WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
                         return new AtomicMruDeleteResult(AtomicMruMutationStatus.PermissionDenied, [], ex.Message);
                     }
-                    catch (IOException ex)
+                    catch (Exception ex) when (ex is IOException or ObjectDisposedException)
                     {
                         WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
                         return new AtomicMruDeleteResult(AtomicMruMutationStatus.ConflictDetected, [], ex.Message);
                     }
-                }
 
-                if (enlisted.Count == 0)
-                {
-                    WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
-                    return new AtomicMruDeleteResult(
-                        AtomicMruMutationStatus.NothingToDelete,
-                        [],
-                        "Matching MRU entries were already removed concurrently.");
-                }
-
-                // Step 2 (Live Committed Verification): Read the live global registry via a
-                // non-transacted read-only handle (which does NOT abort the transaction) and confirm
-                // EVERY enlisted slot still holds a supported string matching target.
-                using var liveReadKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(_defaultKeyPath, writable: false);
-                if (liveReadKey is null)
-                {
-                    WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
-                    return new AtomicMruDeleteResult(
-                        AtomicMruMutationStatus.ConflictDetected,
-                        [],
-                        "Target registry key disappeared concurrently; transaction rolled back.");
-                }
-
-                foreach (var (exactName, index) in enlisted)
-                {
-                    var probe = ProbeKeyValue(liveReadKey, exactName, index);
-                    if (probe.State != RdcMruSlotState.SupportedValue
-                        || probe.Value is null
-                        || !RdcMruMatcher.IsExactEndpointMatch(target, probe.Value.RawValue))
+                    if (liveReadKey is null)
                     {
                         WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
                         return new AtomicMruDeleteResult(
                             AtomicMruMutationStatus.ConflictDetected,
                             [],
-                            $"Slot '{exactName}' changed concurrently before commit; transaction rolled back with no values modified.");
+                            "Target registry key disappeared concurrently; transaction rolled back.");
                     }
 
-                    verifiedDeleted.Add(probe.Value);
+                    using (liveReadKey)
+                    {
+                        foreach (var (exactName, index, expected) in enlisted)
+                        {
+                            var probe = ProbeKeyValue(liveReadKey, exactName, index);
+                            if (probe.State != RdcMruSlotState.SupportedValue
+                                || probe.Value is null
+                                || !string.Equals(probe.Value.ValueName, expected.ValueName, StringComparison.Ordinal)
+                                || !string.Equals(probe.Value.RawValue, expected.RawValue, StringComparison.Ordinal)
+                                || probe.Value.ValueKind != expected.ValueKind
+                                || !RdcMruMatcher.IsExactEndpointMatch(target, probe.Value.RawValue))
+                            {
+                                WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
+                                return new AtomicMruDeleteResult(
+                                    AtomicMruMutationStatus.ConflictDetected,
+                                    [],
+                                    $"Slot '{exactName}' no longer matches its backed-up value name, raw string, or registry value kind; transaction rolled back with no values modified.");
+                            }
+
+                            verifiedDeleted.Add(probe.Value);
+                        }
+                    }
                 }
-            }
 
-            // Step 3 (Atomic Commit): If any non-transacted writer touched Default between Step 1 and Step 3,
-            // CommitTransaction fails with ERROR_TRANSACTION_ALREADY_ABORTED (6704) and preserves external data.
-            if (WindowsTransactionalRegistry.TryCommitTransaction(tx, out var commitErr))
-            {
-                return new AtomicMruDeleteResult(AtomicMruMutationStatus.Committed, verifiedDeleted);
-            }
+                // Step 3 (Atomic Commit): If any non-transacted writer touched Default between Step 1 and Step 3,
+                // CommitTransaction fails with ERROR_TRANSACTION_ALREADY_ABORTED (6704) and preserves external data.
+                if (WindowsTransactionalRegistry.TryCommitTransaction(tx, out var commitErr))
+                {
+                    return new AtomicMruDeleteResult(AtomicMruMutationStatus.Committed, verifiedDeleted);
+                }
 
-            if (IsTransactionConflictError(commitErr))
-            {
+                if (IsTransactionConflictError(commitErr))
+                {
+                    return new AtomicMruDeleteResult(
+                        AtomicMruMutationStatus.ConflictDetected,
+                        [],
+                        $"Concurrent external registry modification aborted the transaction (Win32 error {commitErr}).");
+                }
+
+                if (IsTransactionSubsystemError(commitErr))
+                {
+                    return new AtomicMruDeleteResult(
+                        AtomicMruMutationStatus.TransactionalUnavailable,
+                        [],
+                        $"Transactional registry commit unavailable (Win32 error {commitErr}).");
+                }
+
                 return new AtomicMruDeleteResult(
-                    AtomicMruMutationStatus.ConflictDetected,
+                    commitErr == 5 ? AtomicMruMutationStatus.PermissionDenied : AtomicMruMutationStatus.Failed,
                     [],
-                    $"Concurrent external registry modification aborted the transaction (Win32 error {commitErr}).");
+                    $"CommitTransaction failed with Win32 error {commitErr}.");
             }
-
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or PlatformNotSupportedException)
+        {
             return new AtomicMruDeleteResult(
-                commitErr == 5 ? AtomicMruMutationStatus.PermissionDenied : AtomicMruMutationStatus.Failed,
+                AtomicMruMutationStatus.TransactionalUnavailable,
                 [],
-                $"CommitTransaction failed with Win32 error {commitErr}.");
+                $"Windows Transactional Registry API is unavailable: {ex.Message}");
+        }
+        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException)
+        {
+            return new AtomicMruDeleteResult(AtomicMruMutationStatus.PermissionDenied, [], ex.Message);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            return new AtomicMruDeleteResult(AtomicMruMutationStatus.Failed, [], ex.Message);
         }
     }
 
@@ -353,128 +403,171 @@ public sealed class WindowsRdcMruRegistryStore : IRdcMruRegistryStore, ITransact
             return new AtomicMruRestoreResult(AtomicMruMutationStatus.Failed, ErrorDetail: "MRU endpoint value cannot be empty.");
         }
 
-        if (!WindowsTransactionalRegistry.TryBeginTransaction("RDPDeck MRU Restore", out var tx, out var beginErr))
+        try
         {
-            return new AtomicMruRestoreResult(
-                AtomicMruMutationStatus.TransactionalUnavailable,
-                ErrorDetail: $"CreateTransaction failed with Win32 error {beginErr}.");
-        }
-
-        using (tx)
-        {
-            if (!WindowsTransactionalRegistry.TryCreateCurrentUserSubKeyTransacted(
-                    tx,
-                    _defaultKeyPath,
-                    WindowsTransactionalRegistry.KeyReadWrite,
-                    out var txKey,
-                    out var createErr))
+            if (!WindowsTransactionalRegistry.TryBeginTransaction("RDPDeck MRU Restore", out var tx, out var beginErr))
             {
-                return createErr switch
-                {
-                    5 => new AtomicMruRestoreResult(AtomicMruMutationStatus.PermissionDenied, ErrorDetail: "Access denied (Win32 error 5)."),
-                    6800 => new AtomicMruRestoreResult(AtomicMruMutationStatus.ConflictDetected, ErrorDetail: "Registry key reserved by another transaction (Win32 error 6800)."),
-                    WindowsTransactionalRegistry.ErrorRmNotActive => new AtomicMruRestoreResult(
-                        AtomicMruMutationStatus.TransactionalUnavailable,
-                        ErrorDetail: $"Registry transaction resource manager is not active on this hive (Win32 error {createErr})."),
-                    _ => new AtomicMruRestoreResult(
-                        IsTransactionSubsystemError(createErr) ? AtomicMruMutationStatus.TransactionalUnavailable : AtomicMruMutationStatus.Failed,
-                        ErrorDetail: $"RegCreateKeyTransactedW failed with Win32 error {createErr}.")
-                };
+                return new AtomicMruRestoreResult(
+                    AtomicMruMutationStatus.TransactionalUnavailable,
+                    ErrorDetail: $"CreateTransaction failed with Win32 error {beginErr}.");
             }
 
-            using (txKey)
+            using (tx)
             {
-                var kind = entry.ValueKind == RdcMruValueKind.ExpandString
-                    ? RegistryValueKind.ExpandString
-                    : RegistryValueKind.String;
-
-                // Step 1 (Enlist-First): Stage the restored value inside the isolated transaction
-                // so any concurrent non-transacted write to Default aborts this transaction (6704).
-                try
+                if (!WindowsTransactionalRegistry.TryCreateCurrentUserSubKeyTransacted(
+                        tx,
+                        _defaultKeyPath,
+                        WindowsTransactionalRegistry.KeyReadWrite,
+                        out var txKey,
+                        out var createErr))
                 {
-                    txKey.SetValue(entry.ValueName, entry.EndpointValue, kind);
-                }
-                catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException)
-                {
-                    WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
-                    return new AtomicMruRestoreResult(AtomicMruMutationStatus.PermissionDenied, ErrorDetail: ex.Message);
-                }
-                catch (IOException ex)
-                {
-                    WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
-                    return new AtomicMruRestoreResult(AtomicMruMutationStatus.ConflictDetected, ErrorDetail: ex.Message);
-                }
-
-                // Step 2 (Live Committed Occupancy Check): Inspect live global registry via non-transacted
-                // read-only handle. ONLY proceed to commit if slot is genuinely Absent (RDP-004).
-                using var liveReadKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(_defaultKeyPath, writable: false);
-                if (liveReadKey is not null)
-                {
-                    var exactName = liveReadKey.GetValueNames()
-                        .FirstOrDefault(n => string.Equals(n, entry.ValueName, StringComparison.OrdinalIgnoreCase));
-                    if (exactName is not null)
+                    return createErr switch
                     {
-                        var probe = ProbeKeyValue(liveReadKey, exactName, index);
-                        if (probe.State != RdcMruSlotState.Absent)
+                        5 => new AtomicMruRestoreResult(AtomicMruMutationStatus.PermissionDenied, ErrorDetail: "Access denied (Win32 error 5)."),
+                        6800 => new AtomicMruRestoreResult(AtomicMruMutationStatus.ConflictDetected, ErrorDetail: "Registry key reserved by another transaction (Win32 error 6800)."),
+                        WindowsTransactionalRegistry.ErrorRmNotActive => new AtomicMruRestoreResult(
+                            AtomicMruMutationStatus.TransactionalUnavailable,
+                            ErrorDetail: $"Registry transaction resource manager is not active on this hive (Win32 error {createErr})."),
+                        _ => new AtomicMruRestoreResult(
+                            IsTransactionSubsystemError(createErr) ? AtomicMruMutationStatus.TransactionalUnavailable : AtomicMruMutationStatus.Failed,
+                            ErrorDetail: $"RegCreateKeyTransactedW failed with Win32 error {createErr}.")
+                    };
+                }
+
+                using (txKey)
+                {
+                    var kind = entry.ValueKind == RdcMruValueKind.ExpandString
+                        ? RegistryValueKind.ExpandString
+                        : RegistryValueKind.String;
+
+                    // Step 1 (Enlist-First): Stage the restored value inside the isolated transaction
+                    // so any concurrent non-transacted write to Default aborts this transaction (6704).
+                    try
+                    {
+                        txKey.SetValue(entry.ValueName, entry.EndpointValue, kind);
+                    }
+                    catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException)
+                    {
+                        WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
+                        return new AtomicMruRestoreResult(AtomicMruMutationStatus.PermissionDenied, ErrorDetail: ex.Message);
+                    }
+                    catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+                    {
+                        WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
+                        return new AtomicMruRestoreResult(AtomicMruMutationStatus.ConflictDetected, ErrorDetail: ex.Message);
+                    }
+
+                    // Step 2 (Live Committed Occupancy Check): Inspect live global registry via non-transacted
+                    // read-only handle. ONLY proceed to commit if slot is genuinely Absent (RDP-004).
+                    RegistryKey? liveReadKey;
+                    try
+                    {
+                        liveReadKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(_defaultKeyPath, writable: false);
+                    }
+                    catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException)
+                    {
+                        WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
+                        return new AtomicMruRestoreResult(AtomicMruMutationStatus.PermissionDenied, ErrorDetail: ex.Message);
+                    }
+                    catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+                    {
+                        WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
+                        return new AtomicMruRestoreResult(AtomicMruMutationStatus.ConflictDetected, ErrorDetail: ex.Message);
+                    }
+
+                    using (liveReadKey)
+                    {
+                        if (liveReadKey is not null)
                         {
-                            WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
-
-                            return probe.State switch
+                            var exactName = liveReadKey.GetValueNames()
+                                .FirstOrDefault(n => string.Equals(n, entry.ValueName, StringComparison.OrdinalIgnoreCase));
+                            if (exactName is not null)
                             {
-                                RdcMruSlotState.SupportedValue when probe.Value is not null
-                                    && RdcMruMatcher.IsExactEndpointMatch(parsedEntryEndpoint, probe.Value.RawValue) =>
-                                    new AtomicMruRestoreResult(AtomicMruMutationStatus.AlreadyIdentical),
+                                var probe = ProbeKeyValue(liveReadKey, exactName, index);
+                                if (probe.State != RdcMruSlotState.Absent)
+                                {
+                                    WindowsTransactionalRegistry.TryRollbackTransaction(tx, out _);
 
-                                RdcMruSlotState.SupportedValue when probe.Value is not null =>
-                                    new AtomicMruRestoreResult(
-                                        AtomicMruMutationStatus.ConflictDetected,
-                                        new RdcHistoryRestoreConflict(entry.ValueName, entry.EndpointValue, probe.Value.RawValue)),
+                                    return probe.State switch
+                                    {
+                                        RdcMruSlotState.SupportedValue when probe.Value is not null
+                                            && string.Equals(probe.Value.RawValue, entry.EndpointValue, StringComparison.Ordinal)
+                                            && probe.Value.ValueKind == entry.ValueKind =>
+                                            new AtomicMruRestoreResult(AtomicMruMutationStatus.AlreadyIdentical),
 
-                                RdcMruSlotState.UnsupportedValueKind =>
-                                    new AtomicMruRestoreResult(
-                                        AtomicMruMutationStatus.ConflictDetected,
-                                        new RdcHistoryRestoreConflict(
-                                            entry.ValueName,
-                                            entry.EndpointValue,
-                                            $"[Existing {probe.RawKindDescription ?? "unsupported"} registry value]")),
+                                        RdcMruSlotState.SupportedValue when probe.Value is not null =>
+                                            new AtomicMruRestoreResult(
+                                                AtomicMruMutationStatus.ConflictDetected,
+                                                new RdcHistoryRestoreConflict(entry.ValueName, entry.EndpointValue, probe.Value.RawValue)),
 
-                                RdcMruSlotState.BlankOrMalformedValue =>
-                                    new AtomicMruRestoreResult(
-                                        AtomicMruMutationStatus.ConflictDetected,
-                                        new RdcHistoryRestoreConflict(
-                                            entry.ValueName,
-                                            entry.EndpointValue,
-                                            probe.Detail ?? "[Existing blank or malformed registry value]")),
+                                        RdcMruSlotState.UnsupportedValueKind =>
+                                            new AtomicMruRestoreResult(
+                                                AtomicMruMutationStatus.ConflictDetected,
+                                                new RdcHistoryRestoreConflict(
+                                                    entry.ValueName,
+                                                    entry.EndpointValue,
+                                                    $"[Existing {probe.RawKindDescription ?? "unsupported"} registry value]")),
 
-                                _ => new AtomicMruRestoreResult(
-                                    AtomicMruMutationStatus.Failed,
-                                    ErrorDetail: probe.Detail ?? "Could not safely inspect existing registry slot.")
-                            };
+                                        RdcMruSlotState.BlankOrMalformedValue =>
+                                            new AtomicMruRestoreResult(
+                                                AtomicMruMutationStatus.ConflictDetected,
+                                                new RdcHistoryRestoreConflict(
+                                                    entry.ValueName,
+                                                    entry.EndpointValue,
+                                                    probe.Detail ?? "[Existing blank or malformed registry value]")),
+
+                                        _ => new AtomicMruRestoreResult(
+                                            AtomicMruMutationStatus.Failed,
+                                            ErrorDetail: probe.Detail ?? "Could not safely inspect existing registry slot.")
+                                    };
+                                }
+                            }
                         }
                     }
                 }
-            }
 
-            // Step 3 (Atomic Commit)
-            if (WindowsTransactionalRegistry.TryCommitTransaction(tx, out var commitErr))
-            {
-                return new AtomicMruRestoreResult(AtomicMruMutationStatus.Committed);
-            }
+                // Step 3 (Atomic Commit)
+                if (WindowsTransactionalRegistry.TryCommitTransaction(tx, out var commitErr))
+                {
+                    return new AtomicMruRestoreResult(AtomicMruMutationStatus.Committed);
+                }
 
-            if (IsTransactionConflictError(commitErr))
-            {
+                if (IsTransactionConflictError(commitErr))
+                {
+                    return new AtomicMruRestoreResult(
+                        AtomicMruMutationStatus.ConflictDetected,
+                        new RdcHistoryRestoreConflict(
+                            entry.ValueName,
+                            entry.EndpointValue,
+                            $"[Concurrent external modification aborted restore (Win32 error {commitErr}); slot preserved]"),
+                        $"Concurrent external modification aborted restore (Win32 error {commitErr}).");
+                }
+
+                if (IsTransactionSubsystemError(commitErr))
+                {
+                    return new AtomicMruRestoreResult(
+                        AtomicMruMutationStatus.TransactionalUnavailable,
+                        ErrorDetail: $"Transactional registry commit unavailable (Win32 error {commitErr}).");
+                }
+
                 return new AtomicMruRestoreResult(
-                    AtomicMruMutationStatus.ConflictDetected,
-                    new RdcHistoryRestoreConflict(
-                        entry.ValueName,
-                        entry.EndpointValue,
-                        $"[Concurrent external modification aborted restore (Win32 error {commitErr}); slot preserved]"),
-                    $"Concurrent external modification aborted restore (Win32 error {commitErr}).");
+                    commitErr == 5 ? AtomicMruMutationStatus.PermissionDenied : AtomicMruMutationStatus.Failed,
+                    ErrorDetail: $"CommitTransaction failed with Win32 error {commitErr}.");
             }
-
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or PlatformNotSupportedException)
+        {
             return new AtomicMruRestoreResult(
-                commitErr == 5 ? AtomicMruMutationStatus.PermissionDenied : AtomicMruMutationStatus.Failed,
-                ErrorDetail: $"CommitTransaction failed with Win32 error {commitErr}.");
+                AtomicMruMutationStatus.TransactionalUnavailable,
+                ErrorDetail: $"Windows Transactional Registry API is unavailable: {ex.Message}");
+        }
+        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException)
+        {
+            return new AtomicMruRestoreResult(AtomicMruMutationStatus.PermissionDenied, ErrorDetail: ex.Message);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            return new AtomicMruRestoreResult(AtomicMruMutationStatus.Failed, ErrorDetail: ex.Message);
         }
     }
 
@@ -485,7 +578,8 @@ public sealed class WindowsRdcMruRegistryStore : IRdcMruRegistryStore, ITransact
             or 6800; // ERROR_TRANSACTIONAL_CONFLICT
 
     private static bool IsTransactionSubsystemError(int win32Error) =>
-        win32Error is >= 6700 and <= 6899 && !IsTransactionConflictError(win32Error);
+        win32Error is 50 or 120 or 126 or 127
+            || (win32Error is >= 6700 and <= 6899 && !IsTransactionConflictError(win32Error));
 
     public static RdcMruSlotProbeResult ProbeKeyValue(RegistryKey key, string exactName, int index)
     {

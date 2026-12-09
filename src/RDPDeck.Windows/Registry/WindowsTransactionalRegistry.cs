@@ -35,6 +35,7 @@ public static class WindowsTransactionalRegistry
 
     public const int ErrorSuccess = 0;
     public const int ErrorFileNotFound = 2;
+    public const int ErrorProcNotFound = 127;
     public const int ErrorTransactionAborted = 6700;
     public const int ErrorTransactionNotActive = 6701;
     public const int ErrorRmNotActive = 6801;
@@ -45,14 +46,24 @@ public static class WindowsTransactionalRegistry
         out int win32Error,
         uint timeoutMs = 10_000)
     {
-        var handle = CreateTransaction(
-            lpTransactionAttributes: IntPtr.Zero,
-            uow: IntPtr.Zero,
-            createOptions: 0,
-            isolationLevel: 0,
-            isolationFlags: 0,
-            timeout: timeoutMs,
-            description: description);
+        SafeTransactionHandle handle;
+        try
+        {
+            handle = CreateTransaction(
+                lpTransactionAttributes: IntPtr.Zero,
+                uow: IntPtr.Zero,
+                createOptions: 0,
+                isolationLevel: 0,
+                isolationFlags: 0,
+                timeout: timeoutMs,
+                description: description);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or PlatformNotSupportedException)
+        {
+            transaction = null;
+            win32Error = ErrorProcNotFound;
+            return false;
+        }
 
         if (handle.IsInvalid)
         {
@@ -77,14 +88,24 @@ public static class WindowsTransactionalRegistry
         ArgumentNullException.ThrowIfNull(transaction);
         ArgumentException.ThrowIfNullOrWhiteSpace(subKeyPath);
 
-        win32Error = RegOpenKeyTransactedW(
-            Microsoft.Win32.Registry.CurrentUser.Handle,
-            subKeyPath,
-            ulOptions: 0,
-            samDesired: samDesired,
-            out var safeKeyHandle,
-            transaction,
-            IntPtr.Zero);
+        SafeRegistryHandle safeKeyHandle;
+        try
+        {
+            win32Error = RegOpenKeyTransactedW(
+                Microsoft.Win32.Registry.CurrentUser.Handle,
+                subKeyPath,
+                ulOptions: 0,
+                samDesired: samDesired,
+                out safeKeyHandle,
+                transaction,
+                IntPtr.Zero);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or PlatformNotSupportedException)
+        {
+            key = null;
+            win32Error = ErrorProcNotFound;
+            return false;
+        }
 
         if (win32Error != ErrorSuccess || safeKeyHandle.IsInvalid)
         {
@@ -107,18 +128,28 @@ public static class WindowsTransactionalRegistry
         ArgumentNullException.ThrowIfNull(transaction);
         ArgumentException.ThrowIfNullOrWhiteSpace(subKeyPath);
 
-        win32Error = RegCreateKeyTransactedW(
-            Microsoft.Win32.Registry.CurrentUser.Handle,
-            subKeyPath,
-            reserved: 0,
-            lpClass: null,
-            dwOptions: 0,
-            samDesired: samDesired,
-            lpSecurityAttributes: IntPtr.Zero,
-            out var safeKeyHandle,
-            out _,
-            transaction,
-            IntPtr.Zero);
+        SafeRegistryHandle safeKeyHandle;
+        try
+        {
+            win32Error = RegCreateKeyTransactedW(
+                Microsoft.Win32.Registry.CurrentUser.Handle,
+                subKeyPath,
+                reserved: 0,
+                lpClass: null,
+                dwOptions: 0,
+                samDesired: samDesired,
+                lpSecurityAttributes: IntPtr.Zero,
+                out safeKeyHandle,
+                out _,
+                transaction,
+                IntPtr.Zero);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or PlatformNotSupportedException)
+        {
+            key = null;
+            win32Error = ErrorProcNotFound;
+            return false;
+        }
 
         if (win32Error != ErrorSuccess || safeKeyHandle.IsInvalid)
         {
@@ -134,27 +165,43 @@ public static class WindowsTransactionalRegistry
     public static bool TryCommitTransaction(SafeTransactionHandle transaction, out int win32Error)
     {
         ArgumentNullException.ThrowIfNull(transaction);
-        if (CommitTransaction(transaction))
+        try
         {
-            win32Error = ErrorSuccess;
-            return true;
-        }
+            if (CommitTransaction(transaction))
+            {
+                win32Error = ErrorSuccess;
+                return true;
+            }
 
-        win32Error = Marshal.GetLastWin32Error();
-        return false;
+            win32Error = Marshal.GetLastWin32Error();
+            return false;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or PlatformNotSupportedException)
+        {
+            win32Error = ErrorProcNotFound;
+            return false;
+        }
     }
 
     public static bool TryRollbackTransaction(SafeTransactionHandle transaction, out int win32Error)
     {
         ArgumentNullException.ThrowIfNull(transaction);
-        if (RollbackTransaction(transaction))
+        try
         {
-            win32Error = ErrorSuccess;
-            return true;
-        }
+            if (RollbackTransaction(transaction))
+            {
+                win32Error = ErrorSuccess;
+                return true;
+            }
 
-        win32Error = Marshal.GetLastWin32Error();
-        return false;
+            win32Error = Marshal.GetLastWin32Error();
+            return false;
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or PlatformNotSupportedException)
+        {
+            win32Error = ErrorProcNotFound;
+            return false;
+        }
     }
 
     [DllImport("ktmw32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
