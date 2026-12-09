@@ -39,6 +39,9 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 if ([string]::IsNullOrWhiteSpace($OutputDir)) {
     $OutputDir = Join-Path $repoRoot "artifacts\installers"
 }
+else {
+    $OutputDir = [System.IO.Path]::GetFullPath($OutputDir)
+}
 if ([string]::IsNullOrWhiteSpace($OutputFileName)) {
     $OutputFileName = "RDPDeck-$Rid.msi"
 }
