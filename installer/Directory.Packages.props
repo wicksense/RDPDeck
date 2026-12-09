@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <!-- Isolated Central Package Management for WiX Toolset v5.0.2 (MS-RL) -->
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="WixToolset.UI.wixext" Version="5.0.2" />
+  </ItemGroup>
+</Project>

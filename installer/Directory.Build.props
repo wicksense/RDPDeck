@@ -1,0 +1,7 @@
+<Project>
+  <PropertyGroup>
+    <!-- Isolate installer MSBuild properties cleanly from application projects under src/ -->
+    <Deterministic>true</Deterministic>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>

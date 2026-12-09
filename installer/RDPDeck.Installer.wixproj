@@ -14,7 +14,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="WixToolset.UI.wixext" Version="5.0.2" />
+    <PackageReference Include="WixToolset.UI.wixext" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(GeneratedPayloadWxs)' != ''">
