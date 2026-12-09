@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using RDPDeck.Core.Models;
+using RDPDeck.Core.Validation;
 
 namespace RDPDeck.Core.History;
 
@@ -83,6 +84,7 @@ public enum RdcHistoryDeleteOutcome
     VerificationFailed,
     RdcProcessRunning,
     ConcurrencyConflict,
+    TransactionalUnavailable,
     RegistryRemovedLocalSaveFailed,
     Failed
 }
@@ -134,6 +136,44 @@ public interface IRdcMruRegistryStore
     RdcMruSlotProbeResult ProbeMruSlot(string valueName);
     void DeleteMruValue(string valueName);
     void WriteMruValue(string valueName, RdcMruValueKind valueKind, string value);
+}
+
+public enum AtomicMruMutationStatus
+{
+    Committed,
+    NothingToDelete,
+    AlreadyIdentical,
+    ConflictDetected,
+    PermissionDenied,
+    TransactionalUnavailable,
+    Failed
+}
+
+public sealed record AtomicMruDeleteResult(
+    AtomicMruMutationStatus Status,
+    IReadOnlyList<RdcMruRegistryValue> DeletedEntries,
+    string? ErrorDetail = null);
+
+public sealed record AtomicMruRestoreResult(
+    AtomicMruMutationStatus Status,
+    RdcHistoryRestoreConflict? Conflict = null,
+    string? ErrorDetail = null);
+
+/// <summary>
+/// Optional atomic transactional mutation capability for Windows Registry stores using
+/// Enlist-First KTM/TxR transactions (RegOpenKeyTransactedW / RegCreateKeyTransactedW / CommitTransaction).
+/// Callers must fail closed if TransactionalUnavailable is returned and never fall back silently
+/// to non-transactional writes.
+/// </summary>
+public interface ITransactionalRdcMruRegistryStore
+{
+    AtomicMruDeleteResult TryDeleteMatchingEntriesAtomically(
+        ParsedEndpoint target,
+        IReadOnlyList<RdcMruRegistryValue> candidates);
+
+    AtomicMruRestoreResult TryRestoreEntryIfAbsentAtomically(
+        RdcHistoryBackupEntry entry,
+        ParsedEndpoint parsedEntryEndpoint);
 }
 
 public interface IRdcProcessInspector

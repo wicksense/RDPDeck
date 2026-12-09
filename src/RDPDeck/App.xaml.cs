@@ -31,7 +31,8 @@ public partial class App : Application
             mruStore,
             backupStore,
             processInspector: processInspector,
-            crossProcessLockFactory: () => mruStore.AcquireCrossProcessLock());
+            crossProcessLockFactory: () => mruStore.AcquireCrossProcessLock(),
+            requireTransactionalMutations: true);
 
         var viewModel = new MainViewModel(
             configStore,

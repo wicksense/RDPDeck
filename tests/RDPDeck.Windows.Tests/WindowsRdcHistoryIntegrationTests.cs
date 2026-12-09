@@ -54,7 +54,11 @@ public sealed class WindowsRdcHistoryIntegrationTests : IDisposable
 
         var mruStore = new WindowsRdcMruRegistryStore(_isolatedBasePath);
         var backupStore = new RdcHistoryBackupStore(Path.Combine(_tempDir, "Backups", "RdcHistory"));
-        var historyManager = new RdcHistoryManager(mruStore, backupStore);
+        var historyManager = new RdcHistoryManager(
+            mruStore,
+            backupStore,
+            crossProcessLockFactory: () => mruStore.AcquireCrossProcessLock(),
+            requireTransactionalMutations: true);
         var reader = new WindowsRdcRegistryReader(_isolatedBasePath);
         var configStore = new ConfigStore(Path.Combine(_tempDir, "Config"));
 
@@ -187,7 +191,11 @@ public sealed class WindowsRdcHistoryIntegrationTests : IDisposable
 
         var mruStore = new WindowsRdcMruRegistryStore(_isolatedBasePath);
         var backupStore = new RdcHistoryBackupStore(Path.Combine(_tempDir, "Backups", "RdcHistory"));
-        var historyManager = new RdcHistoryManager(mruStore, backupStore);
+        var historyManager = new RdcHistoryManager(
+            mruStore,
+            backupStore,
+            crossProcessLockFactory: () => mruStore.AcquireCrossProcessLock(),
+            requireTransactionalMutations: true);
 
         var backupDoc = new RdcHistoryBackupDocument
         {
@@ -317,6 +325,94 @@ public sealed class WindowsRdcHistoryIntegrationTests : IDisposable
 
         Assert.DoesNotContain(vmRestarted.Config.Connections, c => c.Host == "persist-fail.example");
         Assert.Contains(vmRestarted.Config.DeletedDiscoveredExclusions, e => e.NormalizedKey == "persist-fail.example:3389");
+    }
+
+    [Fact]
+    public void Rdp003_ProductionRdcHistoryManager_PreservesExternalConcurrentWritersAcrossDeleteAndRestore()
+    {
+        // End-to-end production stress test exercising the REAL RdcHistoryManager + WindowsRdcMruRegistryStore
+        // (with requireTransactionalMutations: true + cross-process named Mutex) against an uncoordinated
+        // external non-transacted registry writer!
+        using (Microsoft.Win32.Registry.CurrentUser.CreateSubKey($@"{_isolatedBasePath}\Default")) { }
+
+        var mruStore = new WindowsRdcMruRegistryStore(_isolatedBasePath);
+        var backupStore = new RdcHistoryBackupStore(Path.Combine(_tempDir, "Backups", "RdcHistory"));
+        var manager = new RdcHistoryManager(
+            mruStore,
+            backupStore,
+            processInspector: new FakeProcessInspector(isRunning: false),
+            crossProcessLockFactory: () => mruStore.AcquireCrossProcessLock(),
+            requireTransactionalMutations: true);
+
+        // 1. Delete linearizability under live external writer (50 contested rounds)
+        var lostExternal = 0;
+        for (var i = 0; i < 50; i++)
+        {
+            using (var seed = Microsoft.Win32.Registry.CurrentUser.OpenSubKey($@"{_isolatedBasePath}\Default", writable: true)!)
+            {
+                seed.SetValue("MRU0", "prod-target.example", RegistryValueKind.String);
+            }
+
+            using var barrier = new Barrier(2);
+            var spin = (i % 8) * 60;
+            var externalWriter = new Thread(() =>
+            {
+                barrier.SignalAndWait();
+                Thread.SpinWait(spin);
+                using var ext = Microsoft.Win32.Registry.CurrentUser.OpenSubKey($@"{_isolatedBasePath}\Default", writable: true)!;
+                ext.SetValue("MRU0", "external-winner.example", RegistryValueKind.String);
+            });
+            externalWriter.Start();
+
+            barrier.SignalAndWait();
+            _ = manager.DeleteMatchingEntries("prod-target.example");
+            externalWriter.Join();
+
+            using var check = Microsoft.Win32.Registry.CurrentUser.OpenSubKey($@"{_isolatedBasePath}\Default", writable: false)!;
+            if (!string.Equals(check.GetValue("MRU0") as string, "external-winner.example", StringComparison.Ordinal))
+            {
+                lostExternal++;
+            }
+        }
+        Assert.Equal(0, lostExternal);
+
+        // 2. Restore linearizability under live external writer (50 contested rounds)
+        var backupDoc = new RdcHistoryBackupDocument
+        {
+            TargetEndpoint = "prod-restored.example",
+            Entries = [new RdcHistoryBackupEntry { ValueName = "MRU0", ValueKind = RdcMruValueKind.String, EndpointValue = "prod-restored.example" }]
+        };
+
+        var overwroteExternal = 0;
+        for (var i = 0; i < 50; i++)
+        {
+            using (var seed = Microsoft.Win32.Registry.CurrentUser.OpenSubKey($@"{_isolatedBasePath}\Default", writable: true)!)
+            {
+                seed.DeleteValue("MRU0", throwOnMissingValue: false);
+            }
+
+            using var barrier = new Barrier(2);
+            var spin = (i % 8) * 60;
+            var externalWriter = new Thread(() =>
+            {
+                barrier.SignalAndWait();
+                Thread.SpinWait(spin);
+                using var ext = Microsoft.Win32.Registry.CurrentUser.OpenSubKey($@"{_isolatedBasePath}\Default", writable: true)!;
+                ext.SetValue("MRU0", "external-occupied.example", RegistryValueKind.String);
+            });
+            externalWriter.Start();
+
+            barrier.SignalAndWait();
+            _ = manager.RestoreBackup(backupDoc);
+            externalWriter.Join();
+
+            using var check = Microsoft.Win32.Registry.CurrentUser.OpenSubKey($@"{_isolatedBasePath}\Default", writable: false)!;
+            if (!string.Equals(check.GetValue("MRU0") as string, "external-occupied.example", StringComparison.Ordinal))
+            {
+                overwroteExternal++;
+            }
+        }
+        Assert.Equal(0, overwroteExternal);
     }
 
     [Fact]

@@ -387,6 +387,100 @@ public sealed class SecurityReviewRemediationTests : IDisposable
     }
 
     [Fact]
+    public void Rdp003_HistoryManager_FailsClosedWhenTransactionalMutationsRequiredOrUnavailable()
+    {
+        var nonTxStore = new RichInMemoryMruStore();
+        nonTxStore.Slots["MRU0"] = new RdcMruSlotProbeResult(
+            "MRU0",
+            RdcMruSlotState.SupportedValue,
+            new RdcMruRegistryValue("MRU0", RdcMruValueKind.String, "tx-req.example", 0),
+            "String");
+
+        var backupStore = new RdcHistoryBackupStore(_tempDir);
+        var strictManager = new RdcHistoryManager(
+            nonTxStore,
+            backupStore,
+            requireTransactionalMutations: true);
+
+        var delResult = strictManager.DeleteMatchingEntries("tx-req.example");
+        Assert.Equal(RdcHistoryDeleteOutcome.TransactionalUnavailable, delResult.Outcome);
+        Assert.Empty(nonTxStore.DeletedSlots);
+        Assert.True(nonTxStore.Slots.ContainsKey("MRU0"));
+
+        var restoreDoc = new RdcHistoryBackupDocument
+        {
+            TargetEndpoint = "tx-req.example",
+            Entries = [new RdcHistoryBackupEntry { ValueName = "MRU1", ValueKind = RdcMruValueKind.String, EndpointValue = "tx-req.example" }]
+        };
+        var restoreResult = strictManager.RestoreBackup(restoreDoc);
+        Assert.True(restoreResult.HasErrors);
+        Assert.Equal(0, restoreResult.RestoredCount);
+        Assert.Empty(nonTxStore.WrittenSlots);
+    }
+
+    [Fact]
+    public void Rdp003_HistoryManager_NeverFallsBackToNonTransactionalDeleteWhenTxRReturnsUnavailable()
+    {
+        var store = new UnavailableTransactionalMruStore();
+        store.Slots["MRU0"] = new RdcMruSlotProbeResult(
+            "MRU0",
+            RdcMruSlotState.SupportedValue,
+            new RdcMruRegistryValue("MRU0", RdcMruValueKind.String, "failclosed.example", 0),
+            "String");
+
+        var manager = new RdcHistoryManager(store, new RdcHistoryBackupStore(_tempDir), requireTransactionalMutations: true);
+
+        var del = manager.DeleteMatchingEntries("failclosed.example");
+        Assert.Equal(RdcHistoryDeleteOutcome.TransactionalUnavailable, del.Outcome);
+        Assert.Equal(0, store.NonTransactionalDeleteCalls);
+        Assert.True(store.Slots.ContainsKey("MRU0"));
+
+        var restoreDoc = new RdcHistoryBackupDocument
+        {
+            TargetEndpoint = "failclosed.example",
+            Entries = [new RdcHistoryBackupEntry { ValueName = "MRU1", ValueKind = RdcMruValueKind.String, EndpointValue = "failclosed.example" }]
+        };
+        var restore = manager.RestoreBackup(restoreDoc);
+        Assert.True(restore.HasErrors);
+        Assert.Equal(0, restore.RestoredCount);
+        Assert.Equal(0, store.NonTransactionalWriteCalls);
+    }
+
+    private sealed class UnavailableTransactionalMruStore : IRdcMruRegistryStore, ITransactionalRdcMruRegistryStore
+    {
+        public Dictionary<string, RdcMruSlotProbeResult> Slots { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public int NonTransactionalDeleteCalls { get; private set; }
+        public int NonTransactionalWriteCalls { get; private set; }
+        public string DefaultKeyDisplayPath => RdcHistoryBackupDocument.FixedDefaultKeyDisplayPath;
+
+        public IReadOnlyList<RdcMruRegistryValue> ReadMruValues() =>
+            Slots.Values.Where(s => s.Value is not null).Select(s => s.Value!).ToList();
+
+        public RdcMruRegistryValue? ReadSingleMruValue(string valueName) =>
+            ProbeMruSlot(valueName).Value;
+
+        public RdcMruSlotProbeResult ProbeMruSlot(string valueName) =>
+            Slots.TryGetValue(valueName, out var p) ? p : new RdcMruSlotProbeResult(valueName, RdcMruSlotState.Absent);
+
+        public void DeleteMruValue(string valueName)
+        {
+            NonTransactionalDeleteCalls++;
+            Slots.Remove(valueName);
+        }
+
+        public void WriteMruValue(string valueName, RdcMruValueKind valueKind, string value)
+        {
+            NonTransactionalWriteCalls++;
+        }
+
+        public AtomicMruDeleteResult TryDeleteMatchingEntriesAtomically(ParsedEndpoint target, IReadOnlyList<RdcMruRegistryValue> candidates) =>
+            new(AtomicMruMutationStatus.TransactionalUnavailable, [], "Simulated ERROR_RM_NOT_ACTIVE (6801)");
+
+        public AtomicMruRestoreResult TryRestoreEntryIfAbsentAtomically(RdcHistoryBackupEntry entry, ParsedEndpoint parsedEntryEndpoint) =>
+            new(AtomicMruMutationStatus.TransactionalUnavailable, ErrorDetail: "Simulated ERROR_RM_NOT_ACTIVE (6801)");
+    }
+
+    [Fact]
     public void Rdp003_HistoryManager_ReportsConcurrencyConflictWhenCrossProcessLockTimesOut()
     {
         var store = new RichInMemoryMruStore();

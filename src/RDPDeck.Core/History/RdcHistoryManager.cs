@@ -13,6 +13,7 @@ public sealed class RdcHistoryManager
     private readonly IRdcHistoryBackupStore _backupStore;
     private readonly IRdcProcessInspector? _processInspector;
     private readonly Func<IDisposable>? _crossProcessLockFactory;
+    private readonly bool _requireTransactionalMutations;
     private readonly Func<DateTimeOffset> _clock;
     private readonly object _inProcessLock = new();
 
@@ -21,13 +22,15 @@ public sealed class RdcHistoryManager
         IRdcHistoryBackupStore backupStore,
         Func<DateTimeOffset>? clock = null,
         IRdcProcessInspector? processInspector = null,
-        Func<IDisposable>? crossProcessLockFactory = null)
+        Func<IDisposable>? crossProcessLockFactory = null,
+        bool requireTransactionalMutations = false)
     {
         _registryStore = registryStore ?? throw new ArgumentNullException(nameof(registryStore));
         _backupStore = backupStore ?? throw new ArgumentNullException(nameof(backupStore));
         _clock = clock ?? (() => DateTimeOffset.UtcNow);
         _processInspector = processInspector;
         _crossProcessLockFactory = crossProcessLockFactory;
+        _requireTransactionalMutations = requireTransactionalMutations;
     }
 
     public IReadOnlyList<RdcMruRegistryValue> FindMatchingEntries(string rawEndpoint, int? explicitPort = null)
@@ -220,7 +223,27 @@ public sealed class RdcHistoryManager
                 ErrorDetail: "Close all Remote Desktop Connection windows and try again.");
         }
 
-        // 3. Re-probe and validate each value immediately before deleting it
+        // RDP-003: Prefer atomic Enlist-First transactional registry mutation whenever supported;
+        // when requireTransactionalMutations is true (Windows production), FAIL CLOSED and never
+        // fall back silently to non-transactional deletion!
+        if (_registryStore is ITransactionalRdcMruRegistryStore txStore)
+        {
+            return ExecuteTransactionalDelete(txStore, target, matches, backupPath);
+        }
+
+        if (_requireTransactionalMutations)
+        {
+            return new RdcHistoryDeleteResult(
+                Outcome: RdcHistoryDeleteOutcome.TransactionalUnavailable,
+                DeletedEntries: [],
+                FailedEntries: [],
+                BackupFilePath: backupPath,
+                VerificationPassed: false,
+                Message: "Refused to modify Windows RDC history because transactional registry support is unavailable.",
+                ErrorDetail: "RDPDeck will not fall back silently to non-transactional registry deletion.");
+        }
+
+        // 3. Re-probe and validate each value immediately before deleting it (non-Windows mock test path only)
         var deleted = new List<RdcMruRegistryValue>();
         var failures = new List<RdcHistoryValueFailure>();
         var skippedChangedConcurrently = 0;
@@ -371,6 +394,126 @@ public sealed class RdcHistoryManager
             Message: $"Removed {deleted.Count} Windows RDC history {entryWord} (backup saved).");
     }
 
+    private RdcHistoryDeleteResult ExecuteTransactionalDelete(
+        ITransactionalRdcMruRegistryStore txStore,
+        ParsedEndpoint target,
+        IReadOnlyList<RdcMruRegistryValue> matches,
+        string backupPath)
+    {
+        var atomic = txStore.TryDeleteMatchingEntriesAtomically(target, matches);
+        switch (atomic.Status)
+        {
+            case AtomicMruMutationStatus.Committed:
+                break;
+
+            case AtomicMruMutationStatus.NothingToDelete:
+                return new RdcHistoryDeleteResult(
+                    Outcome: RdcHistoryDeleteOutcome.NothingToDelete,
+                    DeletedEntries: [],
+                    FailedEntries: [],
+                    BackupFilePath: backupPath,
+                    VerificationPassed: true,
+                    Message: atomic.ErrorDetail ?? "Matching MRU entries were already removed concurrently.");
+
+            case AtomicMruMutationStatus.ConflictDetected:
+                return new RdcHistoryDeleteResult(
+                    Outcome: RdcHistoryDeleteOutcome.ConcurrencyConflict,
+                    DeletedEntries: [],
+                    FailedEntries: [],
+                    BackupFilePath: backupPath,
+                    VerificationPassed: false,
+                    Message: "Aborted Windows RDC history removal because an external writer concurrently modified the registry key. No unrelated values were deleted.",
+                    ErrorDetail: atomic.ErrorDetail);
+
+            case AtomicMruMutationStatus.PermissionDenied:
+                return new RdcHistoryDeleteResult(
+                    Outcome: RdcHistoryDeleteOutcome.PermissionDenied,
+                    DeletedEntries: [],
+                    FailedEntries: [],
+                    BackupFilePath: backupPath,
+                    VerificationPassed: false,
+                    Message: "Permission denied while removing Windows RDC history entries transactionally.",
+                    ErrorDetail: atomic.ErrorDetail);
+
+            case AtomicMruMutationStatus.TransactionalUnavailable:
+                // Fail closed — NEVER fall back silently to non-transactional deletion!
+                return new RdcHistoryDeleteResult(
+                    Outcome: RdcHistoryDeleteOutcome.TransactionalUnavailable,
+                    DeletedEntries: [],
+                    FailedEntries: [],
+                    BackupFilePath: backupPath,
+                    VerificationPassed: false,
+                    Message: "Windows Transactional Registry (TxR) is unavailable for this user hive; removal aborted without modifying the registry.",
+                    ErrorDetail: atomic.ErrorDetail);
+
+            default:
+                return new RdcHistoryDeleteResult(
+                    Outcome: RdcHistoryDeleteOutcome.Failed,
+                    DeletedEntries: [],
+                    FailedEntries: [],
+                    BackupFilePath: backupPath,
+                    VerificationPassed: false,
+                    Message: "Failed to remove Windows RDC history entries transactionally.",
+                    ErrorDetail: atomic.ErrorDetail);
+        }
+
+        // Verify resulting registry state after atomic commit
+        bool verificationPassed;
+        string? verificationError = null;
+        try
+        {
+            var afterValues = _registryStore.ReadMruValues();
+            var stillMatching = RdcMruMatcher.FindMatches(afterValues, target);
+            var deletedStillPresent = atomic.DeletedEntries
+                .Where(d => afterValues.Any(v =>
+                    string.Equals(v.ValueName, d.ValueName, StringComparison.OrdinalIgnoreCase)
+                    && RdcMruMatcher.IsExactEndpointMatch(target, v.RawValue)))
+                .Select(d => d.ValueName)
+                .ToList();
+
+            if (deletedStillPresent.Count > 0)
+            {
+                verificationPassed = false;
+                verificationError = $"Deleted MRU values still present after transactional commit: {string.Join(", ", deletedStillPresent)}.";
+            }
+            else if (stillMatching.Count > 0)
+            {
+                verificationPassed = false;
+                verificationError = $"Additional matching MRU values remain in registry ({string.Join(", ", stillMatching.Select(m => m.ValueName))}).";
+            }
+            else
+            {
+                verificationPassed = true;
+            }
+        }
+        catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException)
+        {
+            verificationPassed = false;
+            verificationError = $"Could not verify registry state after transactional commit: {ex.Message}";
+        }
+
+        if (!verificationPassed)
+        {
+            return new RdcHistoryDeleteResult(
+                Outcome: RdcHistoryDeleteOutcome.VerificationFailed,
+                DeletedEntries: atomic.DeletedEntries,
+                FailedEntries: [],
+                BackupFilePath: backupPath,
+                VerificationPassed: false,
+                Message: "Windows RDC history deletion could not be verified after transactional commit.",
+                ErrorDetail: verificationError);
+        }
+
+        var word = atomic.DeletedEntries.Count == 1 ? "entry" : "entries";
+        return new RdcHistoryDeleteResult(
+            Outcome: RdcHistoryDeleteOutcome.Succeeded,
+            DeletedEntries: atomic.DeletedEntries,
+            FailedEntries: [],
+            BackupFilePath: backupPath,
+            VerificationPassed: true,
+            Message: $"Atomically removed {atomic.DeletedEntries.Count} Windows RDC history {word} (backup saved).");
+    }
+
     public RdcHistoryRestoreResult RestoreBackup(RdcHistoryBackupDocument backup)
     {
         ArgumentNullException.ThrowIfNull(backup);
@@ -433,6 +576,19 @@ public sealed class RdcHistoryManager
                 "Refused to restore Windows RDC history while Remote Desktop Connection is open.");
         }
 
+        // RDP-003: Use atomic Enlist-First transactional restoration when available;
+        // fail closed if transactional support is required and unavailable.
+        var txStore = _registryStore as ITransactionalRdcMruRegistryStore;
+        if (txStore is null && _requireTransactionalMutations)
+        {
+            return new RdcHistoryRestoreResult(
+                0,
+                0,
+                [],
+                ["Windows Transactional Registry (TxR) is unavailable; restoration aborted without modifying the registry."],
+                "Refused to restore Windows RDC history because transactional registry support is unavailable.");
+        }
+
         var restored = 0;
         var skippedIdentical = 0;
         var conflicts = new List<RdcHistoryRestoreConflict>();
@@ -444,6 +600,43 @@ public sealed class RdcHistoryManager
             if (!parsed.IsValid || parsed.Endpoint is null)
             {
                 errors.Add($"Skipped invalid endpoint value in '{entry.ValueName}'.");
+                continue;
+            }
+
+            if (txStore is not null)
+            {
+                var atomic = txStore.TryRestoreEntryIfAbsentAtomically(entry, parsed.Endpoint);
+                switch (atomic.Status)
+                {
+                    case AtomicMruMutationStatus.Committed:
+                        restored++;
+                        break;
+                    case AtomicMruMutationStatus.AlreadyIdentical:
+                        skippedIdentical++;
+                        break;
+                    case AtomicMruMutationStatus.ConflictDetected:
+                        if (atomic.Conflict is not null)
+                        {
+                            conflicts.Add(atomic.Conflict);
+                        }
+                        else
+                        {
+                            conflicts.Add(new RdcHistoryRestoreConflict(
+                                entry.ValueName,
+                                entry.EndpointValue,
+                                atomic.ErrorDetail ?? "[Concurrent external modification detected; slot preserved]"));
+                        }
+                        break;
+                    case AtomicMruMutationStatus.PermissionDenied:
+                        errors.Add($"Permission denied restoring '{entry.ValueName}': {atomic.ErrorDetail}");
+                        break;
+                    case AtomicMruMutationStatus.TransactionalUnavailable:
+                        errors.Add($"Windows Transactional Registry unavailable while restoring '{entry.ValueName}': {atomic.ErrorDetail}");
+                        break;
+                    default:
+                        errors.Add($"Failed to restore '{entry.ValueName}': {atomic.ErrorDetail ?? "unknown error"}");
+                        break;
+                }
                 continue;
             }
 

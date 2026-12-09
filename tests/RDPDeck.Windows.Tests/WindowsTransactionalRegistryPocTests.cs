@@ -862,6 +862,9 @@ public sealed class WindowsTransactionalRegistryPocTests : IDisposable
             "12-EnlistFirst-LinearizabilityStress",
             $"Delete(committed={deleteCommitted}, aborted={deleteAborted}, lostExternal={deleteLostExternal}); " +
             $"Restore(committed={restoreCommitted}, aborted={restoreAborted}, overwroteExternal={restoreOverwroteExternal})");
+
+        Assert.Equal(0, deleteLostExternal);
+        Assert.Equal(0, restoreOverwroteExternal);
     }
 
     public void Dispose()
