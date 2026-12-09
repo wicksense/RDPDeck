@@ -45,19 +45,22 @@ Automated unit tests (`RDPDeck.Core.Tests`) verify core logic on Linux and Windo
 - [ ] Hide a discovered connection via **Hide from RDPDeck**, click **Refresh** (`F5`), verify it does not reappear and Windows RDC registry history is unchanged, then restore it from **Hidden / Excluded**.
 - [ ] Delete a discovered connection via **Delete from RDPDeck**, click **Refresh** (`F5`) and restart RDPDeck, verify it does **not** reappear and Windows RDC history is unchanged, then restore it independently via **Hidden & Deleted Connections** (also accessible in Settings).
 - [ ] Create a second manual profile targeting the same endpoint as a discovered connection, then use **Remove from Windows RDC History...** on the discovered connection:
-  - [ ] Confirm the dialog displays the connection's friendly name, exact endpoint, matching MRU entry count (when > 1), and has **Cancel** focused as the default button.
-  - [ ] Open `mstsc.exe` and re-open the confirmation dialog; verify the warning about Remote Desktop Connection being open appears and confirm `mstsc.exe` is **never terminated**.
+  - [ ] Confirm the dialog displays the connection's friendly name, exact authoritative effective endpoint, matching MRU entry count (when > 1), and has **Cancel** focused as the default button.
+  - [ ] Open `mstsc.exe` and re-open the confirmation dialog; verify the **Remove** button is **disabled** with the blocking notice instructing you to close Remote Desktop Connection, and confirm `mstsc.exe` is **never terminated**.
   - [ ] Close `mstsc.exe`, confirm **Remove**, and verify via `regedit.exe` that:
-    - Only matching `MRU*` values under `HKCU\Software\Microsoft\Terminal Server Client\Default` were deleted.
+    - Only matching `MRU*` values under `HKCU\Software\Microsoft\Terminal Server Client\Default` were deleted atomically.
     - Unrelated `MRU*` values were preserved at their original indices (not renumbered) and the `Default` key was not deleted.
     - `HKCU\Software\Microsoft\Terminal Server Client\Servers` (including `UsernameHint` and `CertHash`) was **not modified**.
     - The separate manual profile for the same endpoint in RDPDeck was **not deleted**.
-    - A local backup JSON containing only affected MRU value names, types, endpoint values, and deletion timestamp was created in `%LOCALAPPDATA%\RDPDeck\Backups\RdcHistory\`.
-- [ ] Verify **Settings → Restore Windows RDC History...** restores deleted MRU entries cleanly, does **not** overwrite an unrelated MRU value occupying the same slot, and clearly reports any conflicts.
-- [ ] Verify exported portable JSON configuration does **not** include local RDC history backup files.
+    - A local backup JSON containing only affected MRU value names, types, endpoint values, and deletion timestamp was created in `%LOCALAPPDATA%\RDPDeck\Backups\RdcHistory\` and loads cleanly in Settings.
+- [ ] Verify **Settings → Restore Windows RDC History...** refuses to run while `mstsc.exe` is open, restores deleted MRU entries cleanly once closed, does **not** overwrite unrelated string, `REG_DWORD`, `REG_BINARY`, `REG_MULTI_SZ`, empty, or whitespace MRU slots, and clearly reports any conflicts.
+- [ ] Simulate a local save failure (e.g., temporarily lock `%LOCALAPPDATA%\RDPDeck\config.json` or mark read-only) while editing settings or removing history; verify RDPDeck displays an **Error** banner (never a misleading success message), offers **Retry Save**, and reconciles `pending-exclusions.json` cleanly upon restart.
+- [ ] Verify exported portable JSON configuration does **not** include local RDC history backup files or local `.rdp` file paths/hashes.
 - [ ] Create, rename, reorder, and delete a group; verify deleting a group moves its connections to Ungrouped rather than deleting them.
-- [ ] Import an `.rdp` file containing both valid settings and test security-sensitive entries (`password 51`, `authentication level:i:0`, `alternate shell`) and verify the review dialog explicitly reports stripped credentials and blocked settings.
-- [ ] Configure optional RDC settings (`/f`, `/multimon`, custom resolution, `/admin`, RD Gateway) on a connection and confirm `mstsc.exe` launches with the expected options.
+- [ ] Import an `.rdp` file containing explicit `screen mode id:i:1` (windowed), `use multimon:i:0` (single monitor), and test security-sensitive entries (`password 51`, `authentication level:i:0`, `alternate shell`) and verify the review dialog explicitly reports both explicit false display flags, stripped credentials, blocked settings, and native-default unsupported keys.
+- [ ] Associate an existing `.rdp` file directly in **Edit Connection**, verify the full-trust delegation notice and internal `full address` inspection appear, modify the `.rdp` file on disk, click the tile, and verify RDPDeck warns and prompts for confirmation before launching `mstsc.exe`.
+- [ ] Configure optional RDC settings (Full-screen, explicit Windowed, Multi-monitor, explicit Single monitor, custom resolution, `/admin`, RD Gateway) on a connection and confirm `mstsc.exe` launches with the expected options.
+- [ ] Inspect both self-contained ZIPs (`RDPDeck-win-x64-self-contained.zip` and `RDPDeck-win-arm64-self-contained.zip`) and confirm `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `licenses/dotnet-runtime-LICENSE.TXT`, `licenses/dotnet-runtime-THIRD-PARTY-NOTICES.TXT`, and `licenses/windowsdesktop-LICENSE.TXT` are present and match the redistributed .NET runtime version.
 
 ## 6. Configuration Portability & Optional Desktop Features
 
@@ -67,6 +70,7 @@ Automated unit tests (`RDPDeck.Core.Tests`) verify core logic on Linux and Windo
 - [ ] Enable **Minimize to Windows system tray**, minimize the window, verify tray icon left-click restores the window and right-click menu offers **Open RDPDeck** and **Exit**.
 - [ ] Verify **Launch at Windows sign-in** is disabled by default; toggle it on, verify `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\RDPDeck` points to the quoted `RDPDeck.exe`, then toggle it off and confirm the registry value is deleted.
 
-## 7. Offline / Zero-Network Verification
+## 7. Offline / Network Boundary Verification
 
-- [ ] Run RDPDeck with network monitoring (e.g., Resource Monitor → Network) while browsing, searching, refreshing RDC history, importing/exporting configs, and editing connections; verify `RDPDeck.exe` generates **zero** outbound or listening network activity.
+- [ ] Run RDPDeck with network monitoring (e.g., Resource Monitor → Network or Sysinternals ProcMon) while browsing, searching, refreshing RDC history, importing/exporting local configs, and editing connections; verify `RDPDeck.exe` generates **zero** autonomous outbound or listening network activity.
+- [ ] Separately test selecting an `.rdp` or JSON file on a UNC network share (`\\server\share\...`) and confirm any SMB file-share activity is attributable solely to the user-selected UNC path.

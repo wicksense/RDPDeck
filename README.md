@@ -33,7 +33,7 @@
 - **Modern Windows 11 interface:** Light mode, Dark mode, and Windows System theme with native Fluent styling, high-DPI awareness, keyboard navigation, and accessible controls.
 - **Flexible views & organization:** Grid tiles (Small / Medium / Large) and Compact List views, Favorites, Recently Launched, user-defined Groups (create, rename, reorder, delete), custom ordering, search across name/endpoint/description/username/group, and sorting by custom order, name, or recently launched.
 - **Connection management:** Add manual connections (IPv4, IPv6, hostnames, FQDNs, custom ports), edit friendly names and descriptions, maintain multiple distinct profiles for the same endpoint, duplicate connections, hide connections, delete local connections (with persistent auto-discovery exclusions and independent local restoration), explicitly remove matching entries from Windows RDC MRU history with automatic local backups and conflict-safe restoration, and choose built-in or portable custom icons.
-- **Optional per-connection RDC settings:** Configure full-screen (`/f`), multi-monitor (`/multimon`), custom resolution (`/w:` / `/h:`), administrative session (`/admin`), username hint, RD Gateway, or an associated `.rdp` file, plus safe `.rdp` file importing with transparent security and unsupported-setting reporting.
+- **Optional per-connection RDC settings:** Configure display mode (Windows RDC default, full-screen `/f`, or explicit windowed), multi-monitor mode (default, all monitors `/multimon`, or explicit single monitor), custom resolution (`/w:` / `/h:`), administrative session (`/admin`), username hint, RD Gateway, or a full-trust directly associated `.rdp` file (with destination inspection and file-change confirmation), plus safe `.rdp` file importing with transparent security and unsupported-setting reporting.
 - **Portable configuration:** Versioned human-readable JSON stored in `%LOCALAPPDATA%\RDPDeck\config.json` with atomic writes, corruption backup recovery, and portable Export / Import (Merge or Replace) across Windows x64 and ARM64 machines.
 - **Optional desktop conveniences:** Minimize after launch, remember window bounds, minimize to system tray (zero WinForms dependencies), and opt-in launch at Windows sign-in (disabled by default).
 
@@ -138,8 +138,8 @@ Key behaviors:
 - Preserves all user-customized metadata (friendly names, groups, favorites, descriptions, icons, custom ordering, RDC options) across refreshes.
 - **Hide from RDPDeck:** Hides a connection locally while preserving its metadata in RDPDeck; Windows RDC history is never modified.
 - **Delete from RDPDeck:** Removes the local profile and records a persistent local exclusion for discovered connections so they do not reappear on refresh or restart; Windows RDC history is never modified. Locally deleted discovered connections can be restored later from **Hidden & Deleted Connections** independently of Windows RDC history.
-- **Remove from Windows RDC History:** Enabled only when exact matching `MRU*` entries exist under `HKEY_CURRENT_USER\Software\Microsoft\Terminal Server Client\Default`. After explicit user confirmation (warning if `mstsc.exe` is currently open), RDPDeck writes a local backup under `%LOCALAPPDATA%\RDPDeck\Backups\RdcHistory\` (excluded from portable config exports), re-validates and deletes only matching `MRU*` values without renumbering remaining entries or touching `Servers`, verifies the resulting registry state, removes only the selected RDPDeck profile, and records a persistent local exclusion.
-- **Restore Windows RDC History:** Available in **Settings → Windows RDC History & Recovery** to restore backed-up `MRU*` entries without ever overwriting unrelated existing MRU values; conflicts and errors are reported explicitly.
+- **Remove from Windows RDC History:** Enabled only when exact matching `MRU*` entries exist under `HKEY_CURRENT_USER\Software\Microsoft\Terminal Server Client\Default`. Refuses mutation while `mstsc.exe` is running (never terminating active sessions), serializes across RDPDeck instances via a named `Mutex`, writes and round-trip verifies a local backup under `%LOCALAPPDATA%\RDPDeck\Backups\RdcHistory\` (excluded from portable exports), atomically deletes only verified matching `MRU*` values using Windows Transactional Registry (`TxR`, failing closed if unavailable), removes only the exact confirmed profile, and persists a local discovery exclusion with failure/retry recovery.
+- **Restore Windows RDC History:** Available in **Settings → Windows RDC History & Recovery** to restore backed-up `MRU*` entries transactionally (refused while `mstsc.exe` is open) without ever overwriting unrelated existing string, `REG_DWORD`, `REG_BINARY`, `REG_MULTI_SZ`, empty, or whitespace MRU slots; conflicts and errors are reported explicitly.
 
 ## How Native RDC Handles Saved Credentials
 
@@ -147,22 +147,24 @@ RDPDeck does not read, decrypt, store, or manage RDP credentials. When you click
 
 ## Security & Privacy Design
 
-RDPDeck operates **100% offline** with zero telemetry, analytics, or network requests:
+RDPDeck performs **no autonomous network requests** and contains zero telemetry, analytics, or update checks:
 
-- Does **not** open sockets, ping hosts, scan ports, perform DNS queries, or check remote host availability.
+- Does **not** open sockets, ping hosts, scan ports, perform DNS queries, or check remote host availability. (*Note:* user-selected files on UNC network shares may cause Windows OS file APIs to access those shares.)
 - Does **not** retrieve, decrypt, store, or export RDP passwords or Windows Credential Manager secrets.
 - Locates `mstsc.exe` strictly inside `%SystemRoot%\System32` (never via `PATH`) and invokes it directly with `UseShellExecute = false` and `ProcessStartInfo.ArgumentList` (never via `cmd.exe` or PowerShell).
-- Treats registry entries, imported `.rdp` files, imported JSON configs, and user input as untrusted data; strictly validates endpoints, ports, gateways, and paths to prevent command/argument injection.
-- Strips embedded credentials (`password 51`, `signature`, binary blobs) and blocks security-weakening settings (`authentication level:i:0`, `enablecredsspsupport:i:0`, `alternate shell`, drive redirection) when importing `.rdp` files.
-- Reports local process-launch status accurately (launching `mstsc.exe` is never represented as a successful remote connection).
+- Treats registry entries, imported `.rdp` files, imported JSON configs, and user input as untrusted data; uses single-handle bounded file reads, enforces unique identities and authoritative endpoint/port consistency, validates custom icon dimensions, and prevents command/argument injection.
+- Strips embedded credentials (`password 51`, `signature`, binary blobs) and blocks security-weakening settings (`authentication level:i:0`, `enablecredsspsupport:i:0`, `alternate shell`, drive redirection) when importing `.rdp` files, while clearly disclosing full-trust delegation and detecting file changes for directly associated `.rdp` files.
+- Reports local process-launch and configuration-persistence status accurately (launching `mstsc.exe` is never represented as a successful remote connection, and save errors are never hidden behind success messages).
+- Self-contained packages bundle the exact `LICENSE.TXT` and `THIRD-PARTY-NOTICES.TXT` files from the redistributed .NET 10 runtime and Windows Desktop runtime packs under `licenses/`.
 
-See [docs/SECURITY.md](docs/SECURITY.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full details.
+See [docs/SECURITY.md](docs/SECURITY.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for full details and remaining platform limitations.
 
 ## Known Limitations
 
 - RDPDeck targets Windows 11 (x64 and ARM64) only; Linux is supported strictly for development, unit testing, and cross-compilation.
 - Because RDPDeck does not monitor remote hosts, tiles intentionally do not display online/offline status indicators or session connection status.
-- Importing `.rdp` files with advanced or enterprise-specific directives preserves unsupported keys for reference rather than automatically applying unvalidated settings; users needing full unmodified `.rdp` directives can associate an existing `.rdp` file directly in the connection editor.
+- Importing `.rdp` files with advanced or enterprise-specific directives preserves unsupported keys for reference rather than automatically applying unvalidated settings (native Windows RDC defaults apply); users needing full unmodified `.rdp` directives can associate an existing `.rdp` file directly in the connection editor, which delegates that file directly to `mstsc.exe` with explicit trust disclosure and change detection.
+- Windows RDC MRU history deletion and restoration rely on Windows Transactional Registry (`TxR` / KTM) to prevent concurrent non-transacted overwrites and fail closed if `TxR` is unavailable on a user hive (`ERROR_RM_NOT_ACTIVE`); non-destructive local hide/delete/exclusion features remain available independently.
 - Authoritative release packaging and native execution validation must be performed on Windows x64 and Windows ARM64 systems (see [docs/MANUAL-TESTING-CHECKLIST.md](docs/MANUAL-TESTING-CHECKLIST.md)).
 
 ## License
