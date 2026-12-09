@@ -161,7 +161,7 @@
              Title="RDPDeck"
              Description="RDPDeck application and bundled .NET 10 Desktop Runtime ($(var.TargetArch))."
              Level="1"
-             Absent="disallow">
+             AllowAbsent="no">
       <ComponentGroupRef Id="PayloadComponents" />
       <ComponentRef Id="InstallerMetadataComponent" />
       <ComponentRef Id="StartMenuShortcutComponent" />
