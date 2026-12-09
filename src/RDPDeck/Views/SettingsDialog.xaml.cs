@@ -129,8 +129,8 @@ public partial class SettingsDialog : Window
         {
             MessageBox.Show(
                 this,
-                $"Merged in memory ({summary.ConnectionsAdded} added, {summary.ConnectionsUpdated} updated, {summary.GroupsAdded} groups added), but configuration could not be saved to disk:\n{saveResult.ErrorMessage}{warnings}",
-                "Merge Save Warning",
+                $"Could not merge configuration:\n{saveResult.ErrorMessage}\n\nYour existing configuration was not modified.{warnings}",
+                "Merge Failed",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
             return;
@@ -183,8 +183,8 @@ public partial class SettingsDialog : Window
         {
             MessageBox.Show(
                 this,
-                $"Configuration was replaced in memory, but could not be saved to disk:\n{saveResult.ErrorMessage}",
-                "Save Failed",
+                $"Could not replace configuration:\n{saveResult.ErrorMessage}\n\nYour existing configuration was not modified.",
+                "Replace Failed",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
         }

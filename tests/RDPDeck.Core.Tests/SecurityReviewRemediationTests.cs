@@ -537,36 +537,37 @@ public sealed class SecurityReviewRemediationTests : IDisposable
     }
 
     // -------------------------------------------------------------------------
-    // RDP-005: Explicit save outcomes and durable PendingExclusionJournal
+    // RDP-005 / FU-001 / FU-002: Read-only preservation of legacy pending-exclusions.json
     // -------------------------------------------------------------------------
 
     [Fact]
-    public void Rdp005_PendingExclusionJournal_RoundTripsDeduplicatesAndClears()
+    public void Rdp005_LegacyPendingExclusionInspector_PreservesFileUntouchedWithoutReplay()
     {
-        var journal = new PendingExclusionJournal(_tempDir);
-        Assert.Empty(journal.LoadPending());
+        // When absent, reports Exists = false without creating any file
+        var absent = LegacyPendingExclusionInspector.Inspect(_tempDir);
+        Assert.False(absent.Exists);
+        Assert.Null(absent.WarningMessage);
+        Assert.False(File.Exists(absent.FilePath));
 
-        Assert.True(journal.TryAppend(new PendingExclusionRecord
-        {
-            ProfileId = "p1",
-            OriginalEndpoint = "srv01.example:3390",
-            FriendlyName = "Server 01",
-            BackupFilePath = "backup.json"
-        }));
-        Assert.True(journal.TryAppend(new PendingExclusionRecord
-        {
-            ProfileId = "p1",
-            OriginalEndpoint = "SRV01.EXAMPLE:3390",
-            FriendlyName = "Server 01 Updated"
-        }));
+        // When a legacy file exists from an earlier dev build, report an explicit warning and
+        // preserve the exact file bytes untouched (never auto-replay or delete it).
+        Directory.CreateDirectory(_tempDir);
+        const string legacyJson = """
+            {
+              "schemaVersion": 1,
+              "pendingExclusions": [
+                { "profileId": "retained-id", "originalEndpoint": "old-target.example" }
+              ]
+            }
+            """;
+        File.WriteAllText(absent.FilePath, legacyJson, Encoding.UTF8);
 
-        var loaded = journal.LoadPending();
-        Assert.Single(loaded);
-        Assert.Equal("srv01.example:3390", loaded[0].NormalizedKey);
-        Assert.Equal("Server 01 Updated", loaded[0].FriendlyName);
-
-        Assert.True(journal.TryClear());
-        Assert.Empty(journal.LoadPending());
+        var detected = LegacyPendingExclusionInspector.Inspect(_tempDir);
+        Assert.True(detected.Exists);
+        Assert.Equal(1, detected.ParsedRecordCount);
+        Assert.NotNull(detected.WarningMessage);
+        Assert.Contains("preserved untouched", detected.WarningMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(legacyJson, File.ReadAllText(absent.FilePath, Encoding.UTF8));
     }
 
     // -------------------------------------------------------------------------

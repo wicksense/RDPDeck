@@ -24,7 +24,6 @@ public enum StatusSeverity
 public sealed class MainViewModel : ObservableObject
 {
     private readonly ConfigStore _configStore;
-    private readonly PendingExclusionJournal _pendingExclusionJournal;
     private readonly IRdcRegistryReader _registryReader;
     private readonly IRdpLauncher _launcher;
     private readonly WindowsStartupManager? _startupManager;
@@ -42,6 +41,7 @@ public sealed class MainViewModel : ObservableObject
     private StatusSeverity _statusSeverity = StatusSeverity.Info;
     private bool _isStatusVisible;
     private bool _hasPendingConfigSave;
+    private LegacyPendingJournalNotice? _legacyPendingJournal;
 
     public MainViewModel(
         ConfigStore configStore,
@@ -54,7 +54,6 @@ public sealed class MainViewModel : ObservableObject
         IRdcProcessInspector? processInspector = null)
     {
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
-        _pendingExclusionJournal = new PendingExclusionJournal(_configStore.ConfigDirectory);
         _registryReader = registryReader ?? throw new ArgumentNullException(nameof(registryReader));
         _launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
         _startupManager = startupManager;
@@ -112,6 +111,8 @@ public sealed class MainViewModel : ObservableObject
     public RdpDeckConfig Config => _config;
     public string ConfigDirectory => _configStore.ConfigDirectory;
     public string RdcHistoryBackupDirectory => _backupStore?.BackupDirectory ?? RdcHistoryBackupStore.GetDefaultBackupDirectory();
+    public LegacyPendingJournalNotice? LegacyPendingJournal => _legacyPendingJournal;
+    public bool HasLegacyPendingJournal => _legacyPendingJournal?.Exists == true;
 
     public ObservableCollection<ConnectionSectionViewModel> Sections { get; }
     public ObservableCollection<ConnectionGroup> Groups { get; }
@@ -279,16 +280,25 @@ public sealed class MainViewModel : ObservableObject
 
         _applyTheme?.Invoke(_config.Preferences.Theme);
 
-        // RDP-005: Reconcile any pending exclusions recorded after an interrupted/failed save BEFORE discovery
-        var reconciledWarning = ReconcilePendingExclusionJournal();
+        // Preserve any legacy pending-exclusions.json from earlier development builds untouched;
+        // never auto-replay stale records or delete profiles automatically.
+        _legacyPendingJournal = LegacyPendingExclusionInspector.Inspect(_configStore.ConfigDirectory);
+        OnPropertyChanged(nameof(LegacyPendingJournal));
+        OnPropertyChanged(nameof(HasLegacyPendingJournal));
 
+        var hasStartupWarning = false;
         if (loadResult.WasCorrupted && !string.IsNullOrWhiteSpace(loadResult.WarningMessage))
         {
-            ShowStatus(loadResult.WarningMessage, StatusSeverity.Warning);
+            var warning = _legacyPendingJournal.Exists && !string.IsNullOrWhiteSpace(_legacyPendingJournal.WarningMessage)
+                ? $"{loadResult.WarningMessage} {_legacyPendingJournal.WarningMessage}"
+                : loadResult.WarningMessage;
+            ShowStatus(warning, StatusSeverity.Warning);
+            hasStartupWarning = true;
         }
-        else if (!string.IsNullOrWhiteSpace(reconciledWarning))
+        else if (_legacyPendingJournal.Exists && !string.IsNullOrWhiteSpace(_legacyPendingJournal.WarningMessage))
         {
-            ShowStatus(reconciledWarning, StatusSeverity.Warning);
+            ShowStatus(_legacyPendingJournal.WarningMessage, StatusSeverity.Warning);
+            hasStartupWarning = true;
         }
 
         if (_config.Preferences.AutoDiscoverRdcHistory)
@@ -298,7 +308,7 @@ public sealed class MainViewModel : ObservableObject
             {
                 // Preserve save error banner (RDP-005)
             }
-            else if (loadResult.WasMissing && merge.AddedCount > 0)
+            else if (!hasStartupWarning && loadResult.WasMissing && merge.AddedCount > 0)
             {
                 var noun = merge.AddedCount == 1 ? "connection" : "connections";
                 ShowStatus($"Discovered {merge.AddedCount} {noun} from Windows Remote Desktop history.", StatusSeverity.Info);
@@ -314,7 +324,6 @@ public sealed class MainViewModel : ObservableObject
         var saveResult = SaveConfigSafe();
         if (saveResult.Success)
         {
-            _pendingExclusionJournal.TryClear();
             ShowStatus("Configuration saved successfully.", StatusSeverity.Info);
         }
 
@@ -353,8 +362,10 @@ public sealed class MainViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(tile);
 
-        // RDP-008: Inspect directly associated .rdp files before launching so modified files or
-        // mismatched internal target addresses are surfaced explicitly to the user.
+        // RDP-008 / FU-004: Inspect directly associated .rdp files before launching.
+        // Refuse launch whenever the file is missing, unreadable/oversized, or cannot be compared
+        // against its stored digest. Note: pre-launch inspection cannot eliminate subsequent OS-level
+        // file replacement races before mstsc.exe opens the path.
         if (tile.Profile.RdpOptions.HasAssociatedRdpFile)
         {
             var associatedPath = tile.Profile.RdpOptions.AssociatedRdpFilePath!.Trim();
@@ -369,6 +380,27 @@ public sealed class MainViewModel : ObservableObject
                 return missing;
             }
 
+            if (!inspection.IsReadable)
+            {
+                var uninspectable = new LaunchResult(
+                    Launched: false,
+                    Message: "Refused to launch the associated .rdp file because it could not be inspected.",
+                    ErrorDetail: inspection.ErrorMessage ?? "The file could not be read or exceeds the 256 KB inspection limit.");
+                ShowStatus($"{uninspectable.Message} {uninspectable.ErrorDetail}", StatusSeverity.Error);
+                return uninspectable;
+            }
+
+            if (!string.IsNullOrWhiteSpace(tile.Profile.RdpOptions.AssociatedRdpFileSha256)
+                && string.IsNullOrWhiteSpace(inspection.ContentSha256Hex))
+            {
+                var unverifiable = new LaunchResult(
+                    Launched: false,
+                    Message: "Refused to launch the associated .rdp file because its digest could not be verified against the stored digest.",
+                    ErrorDetail: "Inspect the file manually and re-associate it in connection settings if trusted.");
+                ShowStatus($"{unverifiable.Message} {unverifiable.ErrorDetail}", StatusSeverity.Error);
+                return unverifiable;
+            }
+
             var profileParsed = EndpointParser.TryParse(tile.Profile.OriginalEndpoint, tile.Profile.Port);
             var profileKey = profileParsed.IsValid ? profileParsed.Endpoint?.NormalizedKey : null;
             var hashChanged = !string.IsNullOrWhiteSpace(tile.Profile.RdpOptions.AssociatedRdpFileSha256)
@@ -378,9 +410,20 @@ public sealed class MainViewModel : ObservableObject
                 && !string.IsNullOrWhiteSpace(inspection.NormalizedEndpointKey)
                 && !string.Equals(profileKey, inspection.NormalizedEndpointKey, StringComparison.Ordinal);
             var hasDirectives = inspection.SecurityOrRedirectionDirectives.Count > 0;
+            var destinationUnknown = string.IsNullOrWhiteSpace(inspection.EffectiveAddress);
 
-            if ((hashChanged || targetDiffers || hasDirectives) && ConfirmDirectAssociatedLaunch is not null)
+            if (hashChanged || targetDiffers || hasDirectives || destinationUnknown)
             {
+                if (ConfirmDirectAssociatedLaunch is null)
+                {
+                    var refused = new LaunchResult(
+                        Launched: false,
+                        Message: "Refused to launch the associated .rdp file without explicit user confirmation.",
+                        ErrorDetail: "The file changed since association, points to a different or unparsed destination, or contains security/redirection directives.");
+                    ShowStatus($"{refused.Message} {refused.ErrorDetail}", StatusSeverity.Error);
+                    return refused;
+                }
+
                 if (!ConfirmDirectAssociatedLaunch(tile.Profile, inspection))
                 {
                     var cancelled = new LaunchResult(false, "Launch cancelled by user.");
@@ -440,8 +483,10 @@ public sealed class MainViewModel : ObservableObject
         string? iconKey,
         RdpConnectionOptions? options)
     {
+        // FU-003: Validate candidate configuration (collection caps + serialized byte size) before committing
+        var candidate = _config.Clone();
         var res = ConnectionManager.AddManualConnection(
-            _config,
+            candidate,
             rawEndpoint,
             explicitPort,
             friendlyName,
@@ -453,19 +498,29 @@ public sealed class MainViewModel : ObservableObject
             options,
             out var created);
 
-        if (res.Success && created is not null)
+        if (!res.Success || created is null)
         {
-            var saveResult = SaveConfigSafe();
-            RebuildView();
-            if (!saveResult.Success)
-            {
-                return OperationResult.Fail($"Added connection in memory, but could not save configuration: {saveResult.ErrorMessage}");
-            }
-
-            ShowStatus($"Added connection '{created.DisplayTitle}'.", StatusSeverity.Info);
+            return res;
         }
 
-        return res;
+        var (saveValid, _, validationError) = ConfigStore.ValidateAndSerializeForSave(candidate);
+        if (!saveValid)
+        {
+            var err = validationError ?? "Adding this connection would exceed configuration limits.";
+            ShowStatus(err, StatusSeverity.Error);
+            return OperationResult.Fail(err);
+        }
+
+        _config = candidate;
+        var saveResult = SaveConfigSafe();
+        RebuildView();
+        if (!saveResult.Success)
+        {
+            return OperationResult.Fail($"Added connection in memory, but could not save configuration: {saveResult.ErrorMessage}");
+        }
+
+        ShowStatus($"Added connection '{created.DisplayTitle}'.", StatusSeverity.Info);
+        return OperationResult.Ok;
     }
 
     public OperationResult UpdateConnection(
@@ -480,8 +535,9 @@ public sealed class MainViewModel : ObservableObject
         string? iconKey,
         RdpConnectionOptions? options)
     {
+        var candidate = _config.Clone();
         var res = ConnectionManager.UpdateConnection(
-            _config,
+            candidate,
             connectionId,
             rawEndpoint,
             explicitPort,
@@ -493,19 +549,29 @@ public sealed class MainViewModel : ObservableObject
             iconKey,
             options);
 
-        if (res.Success)
+        if (!res.Success)
         {
-            var saveResult = SaveConfigSafe();
-            RebuildView();
-            if (!saveResult.Success)
-            {
-                return OperationResult.Fail($"Updated connection in memory, but could not save configuration: {saveResult.ErrorMessage}");
-            }
-
-            ShowStatus("Saved connection changes.", StatusSeverity.Info);
+            return res;
         }
 
-        return res;
+        var (saveValid, _, validationError) = ConfigStore.ValidateAndSerializeForSave(candidate);
+        if (!saveValid)
+        {
+            var err = validationError ?? "Updated connection exceeds configuration limits.";
+            ShowStatus(err, StatusSeverity.Error);
+            return OperationResult.Fail(err);
+        }
+
+        _config = candidate;
+        var saveResult = SaveConfigSafe();
+        RebuildView();
+        if (!saveResult.Success)
+        {
+            return OperationResult.Fail($"Updated connection in memory, but could not save configuration: {saveResult.ErrorMessage}");
+        }
+
+        ShowStatus("Saved connection changes.", StatusSeverity.Info);
+        return OperationResult.Ok;
     }
 
     public void ToggleFavorite(string connectionId)
@@ -553,9 +619,25 @@ public sealed class MainViewModel : ObservableObject
 
     public void DuplicateConnection(string connectionId)
     {
-        var dup = ConnectionManager.DuplicateConnection(_config, connectionId);
-        if (dup is null) return;
+        var candidate = _config.Clone();
+        var dup = ConnectionManager.DuplicateConnection(candidate, connectionId);
+        if (dup is null)
+        {
+            if (_config.Connections.Count >= ConfigValidator.MaxConnections)
+            {
+                ShowStatus($"Cannot duplicate connection: maximum limit of {ConfigValidator.MaxConnections} connections reached.", StatusSeverity.Error);
+            }
+            return;
+        }
 
+        var (saveValid, _, validationError) = ConfigStore.ValidateAndSerializeForSave(candidate);
+        if (!saveValid)
+        {
+            ShowStatus(validationError ?? "Duplicating this connection would exceed configuration limits.", StatusSeverity.Error);
+            return;
+        }
+
+        _config = candidate;
         var saveResult = SaveConfigSafe();
         RebuildView();
         if (saveResult.Success)
@@ -753,60 +835,27 @@ public sealed class MainViewModel : ObservableObject
                 msg);
         }
 
+        // Windows RDC history removal is completely independent of RDPDeck local connection management:
+        // it modifies ONLY matching Windows RDC MRU registry values (with verified local backup) and
+        // never deletes, hides, or excludes RDPDeck connection profiles or saves local config.json.
         var deleteResult = _historyManager.DeleteMatchingEntries(
             target.EffectiveEndpoint,
             explicitPort: null,
             friendlyName: target.FriendlyName);
 
-        if (deleteResult.Outcome is RdcHistoryDeleteOutcome.Succeeded or RdcHistoryDeleteOutcome.NothingToDelete)
+        if (deleteResult.Outcome == RdcHistoryDeleteOutcome.Succeeded)
         {
-            // Remove ONLY the exact confirmed profile instance and persist local discovery exclusion
-            ConnectionManager.DeleteFromRdpDeck(_config, target.Profile, forceDiscoveryExclusion: true);
-            var saveResult = SaveConfigSafe();
-            RebuildView();
+            ShowStatus(
+                $"Removed {deleteResult.DeletedEntries.Count} Windows RDC MRU entry(ies) for '{target.FriendlyName}' ({target.EffectiveEndpoint}) (backup saved). Your RDPDeck tile was kept unchanged; use 'Delete from RDPDeck' separately to remove it.",
+                StatusSeverity.Info);
+            return deleteResult;
+        }
 
-            if (!saveResult.Success)
-            {
-                // RDP-005: Record durable pending exclusion journal and clearly report partial persistence failure!
-                var journalRecorded = _pendingExclusionJournal.TryAppend(new PendingExclusionRecord
-                {
-                    ProfileId = target.ProfileId,
-                    NormalizedKey = target.NormalizedKey,
-                    OriginalEndpoint = target.EffectiveEndpoint,
-                    FriendlyName = target.FriendlyName,
-                    BackupFilePath = deleteResult.BackupFilePath,
-                    RecordedAtUtc = DateTimeOffset.UtcNow
-                });
-
-                var backupNote = !string.IsNullOrWhiteSpace(deleteResult.BackupFilePath)
-                    ? $" Backup saved at '{Path.GetFileName(deleteResult.BackupFilePath)}'."
-                    : string.Empty;
-                var journalNote = journalRecorded
-                    ? " A local recovery journal was written so the exclusion will be retried on restart."
-                    : " Use 'Retry Save' once the configuration directory is writable.";
-
-                var message = deleteResult.Outcome == RdcHistoryDeleteOutcome.Succeeded
-                    ? $"Removed {deleteResult.DeletedEntries.Count} Windows RDC MRU entry(ies) for '{target.FriendlyName}', but failed to save local RDPDeck configuration: {saveResult.ErrorMessage}.{backupNote}{journalNote}"
-                    : $"No matching Windows RDC MRU entries remained for '{target.FriendlyName}', and local RDPDeck configuration could not be saved: {saveResult.ErrorMessage}.{journalNote}";
-
-                ShowStatus(message, StatusSeverity.Error);
-                return deleteResult with
-                {
-                    Outcome = RdcHistoryDeleteOutcome.RegistryRemovedLocalSaveFailed,
-                    Message = message,
-                    ErrorDetail = saveResult.ErrorMessage,
-                    LocalConfigPersisted = false,
-                    LocalPersistenceError = saveResult.ErrorMessage,
-                    PendingRecoveryRecorded = journalRecorded
-                };
-            }
-
-            _pendingExclusionJournal.TryClear();
-
-            var status = deleteResult.Outcome == RdcHistoryDeleteOutcome.Succeeded
-                ? $"Removed '{target.FriendlyName}' ({target.EffectiveEndpoint}) from Windows RDC history and RDPDeck ({deleteResult.DeletedEntries.Count} MRU entry(ies) backed up and removed)."
-                : $"No matching Windows RDC MRU entries remained; removed '{target.FriendlyName}' from RDPDeck.";
-            ShowStatus(status, StatusSeverity.Info);
+        if (deleteResult.Outcome == RdcHistoryDeleteOutcome.NothingToDelete)
+        {
+            ShowStatus(
+                $"No matching Windows RDC MRU entries remained for '{target.FriendlyName}' ({target.EffectiveEndpoint}). Your RDPDeck tile was kept unchanged.",
+                StatusSeverity.Info);
             return deleteResult;
         }
 
@@ -933,17 +982,30 @@ public sealed class MainViewModel : ObservableObject
 
     public OperationResult CreateGroup(string name)
     {
-        var res = ConnectionManager.CreateGroup(_config, name, out _);
-        if (res.Success)
+        var candidate = _config.Clone();
+        var res = ConnectionManager.CreateGroup(candidate, name, out _);
+        if (!res.Success)
         {
-            var saveResult = SaveConfigSafe();
-            RebuildView();
-            if (!saveResult.Success)
-            {
-                return OperationResult.Fail($"Created group in memory, but could not save configuration: {saveResult.ErrorMessage}");
-            }
+            return res;
         }
-        return res;
+
+        var (saveValid, _, validationError) = ConfigStore.ValidateAndSerializeForSave(candidate);
+        if (!saveValid)
+        {
+            var err = validationError ?? "Creating this group would exceed configuration limits.";
+            ShowStatus(err, StatusSeverity.Error);
+            return OperationResult.Fail(err);
+        }
+
+        _config = candidate;
+        var saveResult = SaveConfigSafe();
+        RebuildView();
+        if (!saveResult.Success)
+        {
+            return OperationResult.Fail($"Created group in memory, but could not save configuration: {saveResult.ErrorMessage}");
+        }
+
+        return OperationResult.Ok;
     }
 
     public OperationResult RenameGroup(string groupId, string newName)
@@ -1000,16 +1062,30 @@ public sealed class MainViewModel : ObservableObject
             return OperationResult.Fail(read.ErrorMessage ?? "Could not read icon file.");
         }
 
-        var res = ConnectionManager.AddCustomIcon(_config, Path.GetFileNameWithoutExtension(filePath), read.Bytes, out asset);
-        if (res.Success)
+        var candidate = _config.Clone();
+        var res = ConnectionManager.AddCustomIcon(candidate, Path.GetFileNameWithoutExtension(filePath), read.Bytes, out asset);
+        if (!res.Success)
         {
-            var saveResult = SaveConfigSafe();
-            if (!saveResult.Success)
-            {
-                return OperationResult.Fail($"Added icon in memory, but could not save configuration: {saveResult.ErrorMessage}");
-            }
+            return res;
         }
-        return res;
+
+        var (saveValid, _, validationError) = ConfigStore.ValidateAndSerializeForSave(candidate);
+        if (!saveValid)
+        {
+            asset = null;
+            var err = validationError ?? "Adding this custom icon would exceed configuration limits.";
+            ShowStatus(err, StatusSeverity.Error);
+            return OperationResult.Fail(err);
+        }
+
+        _config = candidate;
+        var saveResult = SaveConfigSafe();
+        if (!saveResult.Success)
+        {
+            return OperationResult.Fail($"Added icon in memory, but could not save configuration: {saveResult.ErrorMessage}");
+        }
+
+        return OperationResult.Ok;
     }
 
     public RdpImportResult ParseRdpFileForImport(string filePath) => _rdpFileParser.ParseFile(filePath);
@@ -1021,13 +1097,32 @@ public sealed class MainViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(profile);
 
-        var nextOrder = _config.Connections.Count == 0 ? 0 : _config.Connections.Max(c => c.SortOrder) + 1;
-        profile.Id = ConnectionManager.GenerateUniqueConnectionId(_config);
-        profile.GroupId = string.IsNullOrWhiteSpace(groupId) ? null : groupId;
-        profile.IsFavorite = isFavorite;
-        profile.SortOrder = nextOrder;
+        if (_config.Connections.Count >= ConfigValidator.MaxConnections)
+        {
+            var err = $"Cannot import connection: maximum limit of {ConfigValidator.MaxConnections} connections reached.";
+            ShowStatus(err, StatusSeverity.Error);
+            return OperationResult.Fail(err);
+        }
 
-        _config.Connections.Add(profile);
+        var candidate = _config.Clone();
+        var importedCopy = profile.Clone();
+        var nextOrder = candidate.Connections.Count == 0 ? 0 : candidate.Connections.Max(c => c.SortOrder) + 1;
+        importedCopy.Id = ConnectionManager.GenerateUniqueConnectionId(candidate);
+        importedCopy.GroupId = string.IsNullOrWhiteSpace(groupId) ? null : groupId;
+        importedCopy.IsFavorite = isFavorite;
+        importedCopy.SortOrder = nextOrder;
+
+        candidate.Connections.Add(importedCopy);
+
+        var (saveValid, _, validationError) = ConfigStore.ValidateAndSerializeForSave(candidate);
+        if (!saveValid)
+        {
+            var err = validationError ?? "Importing this .rdp profile would exceed configuration limits.";
+            ShowStatus(err, StatusSeverity.Error);
+            return OperationResult.Fail(err);
+        }
+
+        _config = candidate;
         var saveResult = SaveConfigSafe();
         RebuildView();
         if (!saveResult.Success)
@@ -1035,7 +1130,7 @@ public sealed class MainViewModel : ObservableObject
             return saveResult;
         }
 
-        ShowStatus($"Imported '{profile.DisplayTitle}' from .rdp file.", StatusSeverity.Info);
+        ShowStatus($"Imported '{importedCopy.DisplayTitle}' from .rdp file.", StatusSeverity.Info);
         return OperationResult.Ok;
     }
 
@@ -1079,32 +1174,63 @@ public sealed class MainViewModel : ObservableObject
 
     public (ConfigMergeSummary Summary, OperationResult SaveResult) ApplyConfigurationMerge(RdpDeckConfig validatedImport)
     {
-        var summary = _portabilityService.MergeInto(_config, validatedImport);
-        var saveResult = SaveConfigSafe();
-        RebuildView();
-        if (saveResult.Success)
+        // FU-003: Merge into a cloned candidate and validate + persist before replacing active config
+        // so oversized or limit-exceeding merges never corrupt in-memory state or config.json.
+        var candidate = _config.Clone();
+        if (!_portabilityService.TryMergeInto(candidate, validatedImport, out var summary, out var mergeError))
         {
-            ShowStatus(
-                $"Merged configuration ({summary.ConnectionsAdded} added, {summary.ConnectionsUpdated} updated, {summary.GroupsAdded} groups added).",
-                StatusSeverity.Info);
+            var err = mergeError ?? "Merged configuration exceeds validation limits.";
+            ShowStatus($"Configuration merge rejected: {err}", StatusSeverity.Error);
+            return (new ConfigMergeSummary(0, 0, 0, 0, 0), OperationResult.Fail(err));
         }
 
-        return (summary, saveResult);
+        var (saved, saveError) = _configStore.TrySave(candidate);
+        if (!saved)
+        {
+            var err = saveError ?? "Could not save merged configuration.";
+            ShowStatus($"Could not save merged configuration: {err}", StatusSeverity.Error);
+            return (new ConfigMergeSummary(0, 0, 0, 0, 0), OperationResult.Fail(err));
+        }
+
+        _config = candidate;
+        HasPendingConfigSave = false;
+        RebuildView();
+        ShowStatus(
+            $"Merged configuration ({summary.ConnectionsAdded} added, {summary.ConnectionsUpdated} updated, {summary.GroupsAdded} groups added).",
+            StatusSeverity.Info);
+
+        return (summary, OperationResult.Ok);
     }
 
     public OperationResult ApplyConfigurationReplace(RdpDeckConfig validatedImport)
     {
-        _config = _portabilityService.PrepareReplacement(validatedImport);
-        var saveResult = SaveConfigSafe();
+        RdpDeckConfig candidate;
+        try
+        {
+            candidate = _portabilityService.PrepareReplacement(validatedImport);
+        }
+        catch (InvalidOperationException ex)
+        {
+            ShowStatus($"Configuration replace rejected: {ex.Message}", StatusSeverity.Error);
+            return OperationResult.Fail(ex.Message);
+        }
+
+        var (saved, saveError) = _configStore.TrySave(candidate);
+        if (!saved)
+        {
+            var err = saveError ?? "Could not save replacement configuration.";
+            ShowStatus($"Could not save replacement configuration: {err}", StatusSeverity.Error);
+            return OperationResult.Fail(err);
+        }
+
+        _config = candidate;
+        HasPendingConfigSave = false;
         _applyTheme?.Invoke(_config.Preferences.Theme);
         NotifyViewPreferenceChanged();
         RebuildView();
-        if (saveResult.Success)
-        {
-            ShowStatus($"Replaced configuration ({_config.Connections.Count} connections loaded).", StatusSeverity.Info);
-        }
+        ShowStatus($"Replaced configuration ({_config.Connections.Count} connections loaded).", StatusSeverity.Info);
 
-        return saveResult;
+        return OperationResult.Ok;
     }
 
     public OperationResult RestoreDefaultSettings()
@@ -1186,63 +1312,25 @@ public sealed class MainViewModel : ObservableObject
     private (DiscoveryMergeResult Merge, OperationResult SaveResult) RunDiscovery(bool showIfUnchanged)
     {
         var snapshot = _registryReader.ReadCurrentUserHistory();
-        var merge = _discoveryService.MergeIntoConfig(_config, snapshot);
-        var saveResult = OperationResult.Ok;
-        if (merge.AddedCount > 0 || merge.UpdatedCount > 0 || showIfUnchanged)
+        var candidate = _config.Clone();
+        var merge = _discoveryService.MergeIntoConfig(candidate, snapshot);
+        if (merge.AddedCount > 0 || merge.UpdatedCount > 0)
         {
-            saveResult = SaveConfigSafe();
+            var (valid, _, validationError) = ConfigStore.ValidateAndSerializeForSave(candidate);
+            if (!valid)
+            {
+                var err = validationError ?? "Discovered connections would exceed configuration limits.";
+                ShowStatus($"Could not merge discovered Windows RDC connections: {err}", StatusSeverity.Error);
+                return (new DiscoveryMergeResult(0, 0, merge.SkippedInvalidCount, merge.SkippedHiddenCount, merge.Warnings, merge.SkippedExcludedCount),
+                    OperationResult.Fail(err));
+            }
+
+            _config = candidate;
+            return (merge, SaveConfigSafe());
         }
 
+        var saveResult = showIfUnchanged ? SaveConfigSafe() : OperationResult.Ok;
         return (merge, saveResult);
-    }
-
-    private string? ReconcilePendingExclusionJournal()
-    {
-        var pending = _pendingExclusionJournal.LoadPending();
-        if (pending.Count == 0)
-        {
-            return null;
-        }
-
-        foreach (var record in pending)
-        {
-            if (!string.IsNullOrWhiteSpace(record.ProfileId))
-            {
-                var matchingProfile = ConnectionManager.FindUniqueConnectionById(_config, record.ProfileId, out _);
-                if (matchingProfile is not null)
-                {
-                    ConnectionManager.DeleteFromRdpDeck(_config, matchingProfile, forceDiscoveryExclusion: true, utcNow: record.RecordedAtUtc);
-                    continue;
-                }
-            }
-
-            // Ensure the discovered connection for this normalized key is removed and excluded
-            var discoveredMatch = _config.Connections.FirstOrDefault(c =>
-                c.Source == ConnectionSource.Discovered
-                && string.Equals(c.DiscoveredKey, record.NormalizedKey, StringComparison.Ordinal));
-            if (discoveredMatch is not null)
-            {
-                ConnectionManager.DeleteFromRdpDeck(_config, discoveredMatch, forceDiscoveryExclusion: true, utcNow: record.RecordedAtUtc);
-            }
-            else
-            {
-                ConnectionManager.AddOrUpdateDeletedExclusion(
-                    _config,
-                    record.NormalizedKey,
-                    record.OriginalEndpoint,
-                    record.FriendlyName,
-                    record.RecordedAtUtc);
-            }
-        }
-
-        var saveResult = SaveConfigSafe();
-        if (saveResult.Success)
-        {
-            _pendingExclusionJournal.TryClear();
-            return $"Recovered {pending.Count} pending local exclusion(s) from a previous interrupted save.";
-        }
-
-        return $"Found {pending.Count} pending local exclusion(s), but saving configuration failed again: {saveResult.ErrorMessage}";
     }
 
     private void RebuildView()

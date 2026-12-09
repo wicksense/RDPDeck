@@ -93,7 +93,8 @@ public sealed class WindowsRdcHistoryIntegrationTests : IDisposable
         var matches = vm.FindMatchingWindowsMruEntries(discovered);
         Assert.Equal(2, matches.Count);
 
-        // Execute Remove from Windows RDC History
+        // Execute Remove from Windows RDC History (completely independent of RDPDeck local config!)
+        var configJsonBeforeHistoryDelete = File.ReadAllText(configStore.ConfigFilePath);
         var deleteResult = vm.RemoveFromWindowsRdcHistory(discovered.Id);
         Assert.Equal(RdcHistoryDeleteOutcome.Succeeded, deleteResult.Outcome);
         Assert.True(deleteResult.VerificationPassed);
@@ -119,13 +120,21 @@ public sealed class WindowsRdcHistoryIntegrationTests : IDisposable
             Assert.Equal(certHash, serverCheck.GetValue("CertHash") as byte[]);
         }
 
-        // 3. Verify manual profile for the same endpoint was preserved and discovered connection does not reappear on Refresh
+        // 3. Verify Windows RDC history removal NEVER mutated RDPDeck local profiles, exclusions, or config.json!
+        Assert.Contains(vm.Config.Connections, c => c.Source == ConnectionSource.Manual && c.FriendlyName == "Manual Admin Profile");
+        Assert.Contains(vm.Config.Connections, c => c.Source == ConnectionSource.Discovered && c.Host.Equals("DevHost.example.internal", StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(vm.Config.DeletedDiscoveredExclusions);
+        Assert.Equal(configJsonBeforeHistoryDelete, File.ReadAllText(configStore.ConfigFilePath));
+
+        // 4. Verify Delete from RDPDeck works independently: removes only the discovered tile,
+        // persists local exclusion so RefreshHistory does NOT resurrect it from Servers, and never modifies the registry!
+        Assert.True(vm.DeleteConnectionFromRdpDeck(discovered).Success);
         Assert.Contains(vm.Config.Connections, c => c.Source == ConnectionSource.Manual && c.FriendlyName == "Manual Admin Profile");
         Assert.DoesNotContain(vm.Config.Connections, c => c.Source == ConnectionSource.Discovered && c.Host.Equals("DevHost.example.internal", StringComparison.OrdinalIgnoreCase));
         vm.RefreshHistory();
         Assert.DoesNotContain(vm.Config.Connections, c => c.Source == ConnectionSource.Discovered && c.Host.Equals("DevHost.example.internal", StringComparison.OrdinalIgnoreCase));
 
-        // 4. Verify backup restoration & conflict protection against real Windows Registry
+        // 5. Verify backup restoration & conflict protection against real Windows Registry
         using (var defaultWrite = Microsoft.Win32.Registry.CurrentUser.OpenSubKey($@"{_isolatedBasePath}\Default", writable: true))
         {
             defaultWrite!.SetValue("MRU0", "occupied-by-new-host.example.internal", RegistryValueKind.String);
@@ -146,7 +155,7 @@ public sealed class WindowsRdcHistoryIntegrationTests : IDisposable
             Assert.Equal("DEVHOST.EXAMPLE.INTERNAL:3389", defaultAfterRestore.GetValue("MRU2"));
         }
 
-        // 5. Verify restoring local deleted exclusion works independently
+        // 6. Verify restoring local deleted exclusion works independently
         Assert.Single(vm.DeletedExclusions);
         vm.RestoreDeletedExclusion(vm.DeletedExclusions[0].NormalizedKey);
         Assert.Empty(vm.DeletedExclusions);
@@ -278,7 +287,7 @@ public sealed class WindowsRdcHistoryIntegrationTests : IDisposable
     }
 
     [Fact]
-    public void Rdp001_Rdp005_MainViewModel_BindsExactProfileAndRecoversFailedConfigSaveViaPendingJournal()
+    public void Rdp001_Rdp005_DecoupledHistoryRemovalNeverTouchesConfigAndLegacyJournalIsPreservedUntouched()
     {
         using (var defaultKey = Microsoft.Win32.Registry.CurrentUser.CreateSubKey($@"{_isolatedBasePath}\Default"))
         {
@@ -296,7 +305,12 @@ public sealed class WindowsRdcHistoryIntegrationTests : IDisposable
         var mruStore = new WindowsRdcMruRegistryStore(_isolatedBasePath);
         var backupStore = new RdcHistoryBackupStore(backupDir);
         var processInspector = new FakeProcessInspector(isRunning: false);
-        var historyManager = new RdcHistoryManager(mruStore, backupStore, processInspector: processInspector);
+        var historyManager = new RdcHistoryManager(
+            mruStore,
+            backupStore,
+            processInspector: processInspector,
+            crossProcessLockFactory: () => mruStore.AcquireCrossProcessLock(),
+            requireTransactionalMutations: true);
         var reader = new WindowsRdcRegistryReader(_isolatedBasePath);
 
         var vm = new MainViewModel(configStore, reader, new NoOpLauncher(), null, null, historyManager, backupStore, processInspector);
@@ -306,25 +320,56 @@ public sealed class WindowsRdcHistoryIntegrationTests : IDisposable
         var (ok, target, err) = vm.CreateConfirmedHistoryRemovalTarget(discovered);
         Assert.True(ok, err);
 
-        // Hold an exclusive lock on config.json to force a real Windows IOException during File.Move/Save
+        // 1. Even while config.json is exclusively locked, RemoveFromWindowsRdcHistory succeeds cleanly
+        // because Windows RDC history removal is completely decoupled from local config.json persistence!
         using (var lockStream = new FileStream(configStore.ConfigFilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
             var result = vm.RemoveFromWindowsRdcHistory(target!);
-            Assert.Equal(RdcHistoryDeleteOutcome.RegistryRemovedLocalSaveFailed, result.Outcome);
-            Assert.False(result.LocalConfigPersisted);
-            Assert.True(result.PendingRecoveryRecorded);
+            Assert.Equal(RdcHistoryDeleteOutcome.Succeeded, result.Outcome);
+            Assert.True(result.Succeeded);
+            Assert.False(vm.HasPendingConfigSave);
+            Assert.False(File.Exists(Path.Combine(configDir, LegacyPendingExclusionInspector.LegacyFileName)));
+            Assert.Contains(vm.Config.Connections, c => ReferenceEquals(c, discovered));
+
+            // 2. Ordinary local DeleteConnectionFromRdpDeck while config.json is locked reports truthful save failure!
+            var localDelete = vm.DeleteConnectionFromRdpDeck(discovered);
+            Assert.False(localDelete.Success);
             Assert.Equal(StatusSeverity.Error, vm.StatusSeverity);
             Assert.True(vm.HasPendingConfigSave);
-            Assert.False(string.IsNullOrWhiteSpace(result.BackupFilePath));
         }
 
-        // Now simulate restart: lock is released, fresh MainViewModel.Initialize() MUST reconcile
-        // PendingExclusionJournal BEFORE discovery so Servers does NOT resurrect persist-fail.example!
+        // RetrySaveConfig succeeds once lock is released
+        var retry = vm.RetrySaveConfig();
+        Assert.True(retry.Success);
+        Assert.False(vm.HasPendingConfigSave);
+
+        // 3. Seed a legacy pending-exclusions.json with a stale profile ID referencing an unrelated endpoint
+        var retained = new ConnectionProfile
+        {
+            Id = "retained-id",
+            FriendlyName = "Unrelated Host",
+            OriginalEndpoint = "unrelated.example",
+            Host = "unrelated.example"
+        };
+        configStore.Save(new RdpDeckConfig
+        {
+            Preferences = new AppPreferences { AutoDiscoverRdcHistory = false },
+            Connections = [retained]
+        });
+
+        var legacyPath = Path.Combine(configDir, LegacyPendingExclusionInspector.LegacyFileName);
+        const string legacyJson = """{"schemaVersion":1,"pendingExclusions":[{"profileId":"retained-id","originalEndpoint":"old-target.example"}]}""";
+        File.WriteAllText(legacyPath, legacyJson);
+
         var vmRestarted = new MainViewModel(configStore, reader, new NoOpLauncher(), null, null, historyManager, backupStore, processInspector);
         vmRestarted.Initialize();
 
-        Assert.DoesNotContain(vmRestarted.Config.Connections, c => c.Host == "persist-fail.example");
-        Assert.Contains(vmRestarted.Config.DeletedDiscoveredExclusions, e => e.NormalizedKey == "persist-fail.example:3389");
+        // Legacy file MUST be preserved untouched, no stale replay occurs, unrelated profile survives, explicit warning surfaced!
+        Assert.True(vmRestarted.HasLegacyPendingJournal);
+        Assert.Equal(StatusSeverity.Warning, vmRestarted.StatusSeverity);
+        Assert.Equal(legacyJson, File.ReadAllText(legacyPath));
+        Assert.Contains(vmRestarted.Config.Connections, c => c.Id == "retained-id" && c.Host == "unrelated.example");
+        Assert.Empty(vmRestarted.Config.DeletedDiscoveredExclusions);
     }
 
     [Fact]

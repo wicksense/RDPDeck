@@ -85,7 +85,6 @@ public enum RdcHistoryDeleteOutcome
     RdcProcessRunning,
     ConcurrencyConflict,
     TransactionalUnavailable,
-    RegistryRemovedLocalSaveFailed,
     Failed
 }
 
@@ -98,12 +97,9 @@ public sealed record RdcHistoryDeleteResult(
     string? BackupFilePath,
     bool VerificationPassed,
     string Message,
-    string? ErrorDetail = null,
-    bool LocalConfigPersisted = true,
-    string? LocalPersistenceError = null,
-    bool PendingRecoveryRecorded = false)
+    string? ErrorDetail = null)
 {
-    public bool Succeeded => Outcome == RdcHistoryDeleteOutcome.Succeeded && LocalConfigPersisted;
+    public bool Succeeded => Outcome == RdcHistoryDeleteOutcome.Succeeded;
 }
 
 public sealed record RdcHistoryRestoreConflict(

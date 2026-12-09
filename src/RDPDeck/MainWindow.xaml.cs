@@ -347,7 +347,7 @@ public partial class MainWindow : Window
             var matchingMru = _viewModel.FindMatchingWindowsMruEntries(tile.Profile);
             removeWinHistoryItem.IsEnabled = matchingMru.Count > 0;
             removeWinHistoryItem.ToolTip = matchingMru.Count > 0
-                ? $"Removes {matchingMru.Count} matching MRU entry(ies) from Windows Remote Desktop Connection history and removes this connection from RDPDeck."
+                ? $"Removes {matchingMru.Count} matching MRU entry(ies) from Windows Remote Desktop Connection history only (after creating a local backup). Your RDPDeck tile is not removed."
                 : "No matching entries currently exist in Windows Remote Desktop Connection MRU history.";
         }
 
@@ -517,22 +517,7 @@ public partial class MainWindow : Window
         }
 
         var result = _viewModel.RemoveFromWindowsRdcHistory(confirmedTarget);
-        if (result.Outcome == Core.History.RdcHistoryDeleteOutcome.RegistryRemovedLocalSaveFailed)
-        {
-            var retry = MessageBox.Show(
-                this,
-                $"{result.Message}\n\nWould you like to retry saving local configuration now?",
-                "Local Configuration Save Failed",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning,
-                MessageBoxResult.Yes);
-
-            if (retry == MessageBoxResult.Yes)
-            {
-                _viewModel.RetrySaveConfig();
-            }
-        }
-        else if (!result.Succeeded && result.Outcome != Core.History.RdcHistoryDeleteOutcome.NothingToDelete)
+        if (!result.Succeeded && result.Outcome != Core.History.RdcHistoryDeleteOutcome.NothingToDelete)
         {
             var detail = string.IsNullOrWhiteSpace(result.ErrorDetail)
                 ? result.Message

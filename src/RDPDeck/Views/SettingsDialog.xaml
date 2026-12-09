@@ -168,7 +168,7 @@
                                    FontWeight="SemiBold"
                                    Foreground="{DynamicResource TextPrimaryBrush}"
                                    Margin="0,0,0,6" />
-                        <TextBlock Text="Before removing any entry from Windows Remote Desktop Connection history, RDPDeck writes a local backup containing only the affected MRU values. Backups remain strictly local and are excluded from configuration exports."
+                        <TextBlock Text="Windows RDC history operations and RDPDeck local connections are completely independent. Before removing any entry from Windows Remote Desktop Connection MRU history, RDPDeck writes a verified local backup containing only the affected MRU values (excluded from configuration exports). Removing or restoring Windows RDC history never modifies your RDPDeck connection library."
                                    FontSize="12"
                                    Foreground="{DynamicResource TextSecondaryBrush}"
                                    TextWrapping="Wrap"

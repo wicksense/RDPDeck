@@ -58,11 +58,16 @@
 
         <!-- Required Explanation -->
         <StackPanel Grid.Row="2" Margin="0,0,0,12">
-            <TextBlock Text="This will remove the selected connection from the Windows Remote Desktop Connection history and RDPDeck."
+            <TextBlock Text="This will remove the matching entries for this connection from Windows Remote Desktop Connection MRU history only (HKEY_CURRENT_USER\Software\Microsoft\Terminal Server Client\Default)."
                        FontSize="13"
                        Foreground="{DynamicResource TextPrimaryBrush}"
                        TextWrapping="Wrap"
                        Margin="0,0,0,8" />
+            <TextBlock Text="Your RDPDeck tile will remain visible because Windows RDC history and RDPDeck connections are managed independently (and the endpoint may still exist under the Windows Servers key). To also remove the tile from RDPDeck, choose 'Delete from RDPDeck' separately."
+                       FontSize="12.5"
+                       Foreground="{DynamicResource TextSecondaryBrush}"
+                       TextWrapping="Wrap"
+                       Margin="0,0,0,6" />
             <TextBlock Text="Saved credentials, certificate information, and the remote computer will not be affected. You can reconnect manually using Remote Desktop Connection."
                        FontSize="12.5"
                        Foreground="{DynamicResource TextSecondaryBrush}"
