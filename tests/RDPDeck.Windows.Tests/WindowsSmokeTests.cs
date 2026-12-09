@@ -1,6 +1,8 @@
 using System.IO;
+using System.IO.Packaging;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using RDPDeck.Core.Launching;
 using RDPDeck.Core.Models;
@@ -119,6 +121,17 @@ public sealed class WindowsSmokeTests : IDisposable
         {
             try
             {
+                // Register WPF's pack://application:,,, URI scheme and Application host in xUnit
+                if (!UriParser.IsKnownScheme("pack"))
+                {
+                    _ = PackUriHelper.UriSchemePack;
+                }
+
+                if (Application.Current is null)
+                {
+                    _ = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                }
+
                 // Verify all built-in icon geometries parse cleanly on WPF Media thread
                 foreach (var desc in Core.Icons.BuiltInIcons.All)
                 {
@@ -127,7 +140,7 @@ public sealed class WindowsSmokeTests : IDisposable
                     Assert.False(geom.IsEmpty());
                 }
 
-                // Verify Light, Dark, and Styles resource dictionaries load cleanly
+                // Verify Light, Dark, and Styles compiled BAML resource dictionaries load cleanly
                 var light = new ResourceDictionary
                 {
                     Source = new Uri("pack://application:,,,/RDPDeck;component/Themes/LightTheme.xaml", UriKind.Absolute)
@@ -144,10 +157,21 @@ public sealed class WindowsSmokeTests : IDisposable
                 Assert.True(light.Contains("AppBackgroundBrush"));
                 Assert.True(dark.Contains("AppBackgroundBrush"));
                 Assert.True(styles.Contains("ConnectionTileButtonStyle"));
+
+                // Verify live ThemeManager switching (Fluent ThemeMode + semantic palette swap)
+                using var themeManager = new ThemeManager();
+                themeManager.ApplyTheme(ThemePreference.Dark);
+                Assert.True(themeManager.IsDarkThemeActive);
+                themeManager.ApplyTheme(ThemePreference.Light);
+                Assert.False(themeManager.IsDarkThemeActive);
             }
             catch (Exception ex)
             {
                 staException = ex;
+            }
+            finally
+            {
+                Dispatcher.CurrentDispatcher.InvokeShutdown();
             }
         });
 
