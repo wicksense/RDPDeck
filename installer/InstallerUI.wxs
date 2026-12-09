@@ -64,6 +64,5 @@
     </UI>
 
     <ui:WixUI Id="WixUI_Common" />
-    <ui:WixUI Id="WixUI_ErrorProgressText" />
   </Fragment>
 </Wix>
