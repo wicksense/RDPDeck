@@ -101,13 +101,14 @@ public static class Program
             var mainWindow = new MainWindow(viewModel, themeManager)
             {
                 WindowStartupLocation = WindowStartupLocation.Manual,
-                Left = 40,
-                Top = 40,
-                Width = 1180,
-                Height = 780,
+                Left = 0,
+                Top = 0,
+                Width = 1024,
+                Height = 760,
                 ShowActivated = false
             };
 
+            ScreenshotCapturer.PrepareWindowForHeadlessCapture(mainWindow);
             app.MainWindow = mainWindow;
             mainWindow.Show();
             ScreenshotCapturer.WaitForFullRender(300);
@@ -118,24 +119,20 @@ public static class Program
 
             var results = new List<CaptureMetrics>();
 
-            // 1. Main dashboard — Light Mode (Grid view at full 1160x780 desktop size)
+            // 1. Main dashboard — Light Mode (Grid view)
             themeManager.ApplyTheme(ThemePreference.Light);
             viewModel.ViewMode = ViewMode.Grid;
             results.Add(LogCapture(ScreenshotCapturer.CaptureWindowClient(
                 mainWindow,
                 Path.Combine(outputDir, "01-main-light.png"),
-                dpiScale,
-                targetLogicalWidth: 1160,
-                targetLogicalHeight: 780)));
+                dpiScale)));
 
-            // 2. Main dashboard — Dark Mode (Grid view at full 1160x780 desktop size)
+            // 2. Main dashboard — Dark Mode (Grid view)
             themeManager.ApplyTheme(ThemePreference.Dark);
             results.Add(LogCapture(ScreenshotCapturer.CaptureWindowClient(
                 mainWindow,
                 Path.Combine(outputDir, "02-main-dark.png"),
-                dpiScale,
-                targetLogicalWidth: 1160,
-                targetLogicalHeight: 780)));
+                dpiScale)));
 
             // 3. Compact list view (Light Mode)
             themeManager.ApplyTheme(ThemePreference.Light);
@@ -143,9 +140,7 @@ public static class Program
             results.Add(LogCapture(ScreenshotCapturer.CaptureWindowClient(
                 mainWindow,
                 Path.Combine(outputDir, "03-compact-list.png"),
-                dpiScale,
-                targetLogicalWidth: 1160,
-                targetLogicalHeight: 760)));
+                dpiScale)));
 
             // 4. Connection context menu (Light Mode, Grid view, real ContextMenu on Engineering Dev Box)
             viewModel.ViewMode = ViewMode.Grid;
@@ -156,47 +151,43 @@ public static class Program
                 mainWindow,
                 targetTileButton,
                 Path.Combine(outputDir, "04-context-menu.png"),
-                dpiScale,
-                targetLogicalWidth: 1160,
-                targetLogicalHeight: 780)));
+                dpiScale)));
 
-            // 5. Add/Edit Connection dialog (full unclipped height showing General, Icon picker, and expanded Optional Native RDC Settings)
+            // 5. Add/Edit Connection dialog (editing DMZ Jump Bastion with Optional Native RDC Settings expanded)
             var bastionProfile = viewModel.Config.Connections.Single(c => c.Id == "conn-bastion");
             var editorDialog = new ConnectionEditorDialog(viewModel, bastionProfile, themeManager)
             {
                 WindowStartupLocation = WindowStartupLocation.Manual,
-                Left = 100,
-                Top = 20,
+                Left = 60,
+                Top = 10,
                 Width = 580,
                 Height = 740,
                 ShowActivated = false
             };
+            ScreenshotCapturer.PrepareWindowForHeadlessCapture(editorDialog);
             editorDialog.Show();
             results.Add(LogCapture(ScreenshotCapturer.CaptureWindowClient(
                 editorDialog,
                 Path.Combine(outputDir, "05-connection-editor.png"),
-                dpiScale,
-                targetLogicalWidth: 564,
-                targetLogicalHeight: 920)));
+                dpiScale)));
             editorDialog.Close();
 
-            // 6. Settings dialog (full unclipped height showing Appearance, Behavior, Portability, and Windows RDC History & Recovery)
+            // 6. Settings dialog (showing Appearance, Behavior, Portability, and Windows RDC History & Recovery)
             var settingsDialog = new SettingsDialog(viewModel, themeManager)
             {
                 WindowStartupLocation = WindowStartupLocation.Manual,
-                Left = 100,
-                Top = 20,
+                Left = 60,
+                Top = 10,
                 Width = 600,
                 Height = 740,
                 ShowActivated = false
             };
+            ScreenshotCapturer.PrepareWindowForHeadlessCapture(settingsDialog);
             settingsDialog.Show();
             results.Add(LogCapture(ScreenshotCapturer.CaptureWindowClient(
                 settingsDialog,
                 Path.Combine(outputDir, "06-settings-dialog.png"),
-                dpiScale,
-                targetLogicalWidth: 584,
-                targetLogicalHeight: 940)));
+                dpiScale)));
             settingsDialog.Close();
 
             // 7. Windows RDC history removal confirmation dialog (multi-MRU notice + open mstsc.exe warning)
@@ -210,10 +201,11 @@ public static class Program
                 themeManager)
             {
                 WindowStartupLocation = WindowStartupLocation.Manual,
-                Left = 120,
-                Top = 100,
+                Left = 100,
+                Top = 80,
                 ShowActivated = false
             };
+            ScreenshotCapturer.PrepareWindowForHeadlessCapture(confirmDialog);
             confirmDialog.Show();
             results.Add(LogCapture(ScreenshotCapturer.CaptureWindowClient(
                 confirmDialog,

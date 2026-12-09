@@ -49,12 +49,20 @@ internal static class ScreenshotCapturer
         PumpDispatcher(DispatcherPriority.ApplicationIdle);
     }
 
+    public static void PrepareWindowForHeadlessCapture(Window window)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        // Set Grayscale text rendering BEFORE Show() so all glyph runs avoid ClearType
+        // premultiplied-alpha speckling in SoftwareOnly RenderTargetBitmap captures.
+        TextOptions.SetTextRenderingMode(window, TextRenderingMode.Grayscale);
+        TextOptions.SetTextFormattingMode(window, TextFormattingMode.Ideal);
+        RenderOptions.SetClearTypeHint(window, ClearTypeHint.Auto);
+    }
+
     public static CaptureMetrics CaptureWindowClient(
         Window window,
         string outputPath,
-        double dpiScale = 2.0,
-        double? targetLogicalWidth = null,
-        double? targetLogicalHeight = null)
+        double dpiScale = 2.0)
     {
         ArgumentNullException.ThrowIfNull(window);
 
@@ -62,23 +70,11 @@ internal static class ScreenshotCapturer
         WaitForFullRender();
 
         var clientRoot = GetWindowClientRoot(window);
-        // Grayscale antialiasing eliminates ClearType subpixel speckling in SoftwareOnly RenderTargetBitmap
         TextOptions.SetTextRenderingMode(clientRoot, TextRenderingMode.Grayscale);
+        clientRoot.UpdateLayout();
 
-        if (targetLogicalWidth.HasValue && targetLogicalHeight.HasValue)
-        {
-            var desired = new Size(targetLogicalWidth.Value, targetLogicalHeight.Value);
-            clientRoot.Measure(desired);
-            clientRoot.Arrange(new Rect(desired));
-            clientRoot.UpdateLayout();
-            WaitForFullRender(120);
-        }
-        else
-        {
-            clientRoot.UpdateLayout();
-        }
-
-        var rtb = RenderElement(clientRoot, dpiScale, window.Background ?? Brushes.White, targetLogicalWidth, targetLogicalHeight);
+        // Always match exact actual client bounds so zero blank padding bands appear
+        var rtb = RenderElement(clientRoot, dpiScale, window.Background ?? Brushes.White);
         return SaveAndVerify(rtb, outputPath);
     }
 
@@ -86,24 +82,13 @@ internal static class ScreenshotCapturer
         Window window,
         Button tileButton,
         string outputPath,
-        double dpiScale = 2.0,
-        double? targetLogicalWidth = null,
-        double? targetLogicalHeight = null)
+        double dpiScale = 2.0)
     {
         ArgumentNullException.ThrowIfNull(window);
         ArgumentNullException.ThrowIfNull(tileButton);
 
         var root = GetWindowClientRoot(window);
         TextOptions.SetTextRenderingMode(root, TextRenderingMode.Grayscale);
-
-        if (targetLogicalWidth.HasValue && targetLogicalHeight.HasValue)
-        {
-            var desired = new Size(targetLogicalWidth.Value, targetLogicalHeight.Value);
-            root.Measure(desired);
-            root.Arrange(new Rect(desired));
-            root.UpdateLayout();
-            WaitForFullRender(120);
-        }
 
         var menu = tileButton.ContextMenu
             ?? throw new InvalidOperationException("Target tile button does not have a ContextMenu.");
@@ -132,7 +117,7 @@ internal static class ScreenshotCapturer
             }
 
             // 1. Render the live base MainWindow client area
-            var baseRtb = RenderElement(root, dpiScale, window.Background ?? Brushes.White, targetLogicalWidth, targetLogicalHeight);
+            var baseRtb = RenderElement(root, dpiScale, window.Background ?? Brushes.White);
 
             // 2. Render the live realized ContextMenu itself at matching DPI and verify non-blank
             var menuRtb = RenderElement(menu, dpiScale, Brushes.Transparent);
@@ -144,8 +129,8 @@ internal static class ScreenshotCapturer
             }
 
             // 3. Determine logical anchor coordinates relative to root, clamped cleanly inside bounds
-            var rootLogicalW = targetLogicalWidth ?? root.ActualWidth;
-            var rootLogicalH = targetLogicalHeight ?? root.ActualHeight;
+            var rootLogicalW = root.ActualWidth;
+            var rootLogicalH = root.ActualHeight;
             var tileTopLeft = tileButton.TransformToAncestor(root).Transform(new Point(0, 0));
             var menuLogicalW = menu.ActualWidth > 0 ? menu.ActualWidth : menu.DesiredSize.Width;
             var menuLogicalH = menu.ActualHeight > 0 ? menu.ActualHeight : menu.DesiredSize.Height;
