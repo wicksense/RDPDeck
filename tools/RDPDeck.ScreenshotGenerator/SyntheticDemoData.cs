@@ -73,9 +73,9 @@ internal static class SyntheticDemoData
                 ViewMode = ViewMode.Grid,
                 TileSize = TileSizePreference.Medium,
                 SortBy = ConnectionSortBy.CustomOrder,
-                AutoDiscoverRdcHistory = false,
+                AutoDiscoverRdcHistory = true,
                 MinimizeAfterLaunch = false,
-                RememberWindowBounds = false,
+                RememberWindowBounds = true,
                 MinimizeToTray = false,
                 LaunchAtSignIn = false
             },
@@ -137,7 +137,6 @@ internal static class SyntheticDemoData
                     Source = ConnectionSource.Discovered,
                     DiscoveredKey = "dc01.infra.example:3389",
                     SortOrder = 2,
-                    LastLaunchedUtc = now.AddHours(-5),
                     RdpOptions = new RdpConnectionOptions
                     {
                         AdminSession = true,

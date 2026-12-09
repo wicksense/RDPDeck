@@ -159,11 +159,18 @@ public sealed class WindowsSmokeTests : IDisposable
                 Assert.True(styles.Contains("ConnectionTileButtonStyle"));
 
                 // Verify live ThemeManager switching (Fluent ThemeMode + semantic palette swap)
+                // Seed LightTheme.xaml first (mirroring App.xaml) to ensure Dark overrides Light cleanly
+                Application.Current.Resources.MergedDictionaries.Add(light);
                 using var themeManager = new ThemeManager();
                 themeManager.ApplyTheme(ThemePreference.Dark);
                 Assert.True(themeManager.IsDarkThemeActive);
+                var darkBg = Assert.IsType<System.Windows.Media.SolidColorBrush>(Application.Current.Resources["AppBackgroundBrush"]);
+                Assert.Equal(System.Windows.Media.Color.FromRgb(0x20, 0x20, 0x20), darkBg.Color);
+
                 themeManager.ApplyTheme(ThemePreference.Light);
                 Assert.False(themeManager.IsDarkThemeActive);
+                var lightBg = Assert.IsType<System.Windows.Media.SolidColorBrush>(Application.Current.Resources["AppBackgroundBrush"]);
+                Assert.Equal(System.Windows.Media.Color.FromRgb(0xF3, 0xF3, 0xF3), lightBg.Color);
             }
             catch (Exception ex)
             {

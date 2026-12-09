@@ -52,7 +52,9 @@ internal static class ScreenshotCapturer
     public static CaptureMetrics CaptureWindowClient(
         Window window,
         string outputPath,
-        double dpiScale = 2.0)
+        double dpiScale = 2.0,
+        double? targetLogicalWidth = null,
+        double? targetLogicalHeight = null)
     {
         ArgumentNullException.ThrowIfNull(window);
 
@@ -60,8 +62,23 @@ internal static class ScreenshotCapturer
         WaitForFullRender();
 
         var clientRoot = GetWindowClientRoot(window);
-        clientRoot.UpdateLayout();
-        var rtb = RenderElement(clientRoot, dpiScale, window.Background ?? Brushes.White);
+        // Grayscale antialiasing eliminates ClearType subpixel speckling in SoftwareOnly RenderTargetBitmap
+        TextOptions.SetTextRenderingMode(clientRoot, TextRenderingMode.Grayscale);
+
+        if (targetLogicalWidth.HasValue && targetLogicalHeight.HasValue)
+        {
+            var desired = new Size(targetLogicalWidth.Value, targetLogicalHeight.Value);
+            clientRoot.Measure(desired);
+            clientRoot.Arrange(new Rect(desired));
+            clientRoot.UpdateLayout();
+            WaitForFullRender(120);
+        }
+        else
+        {
+            clientRoot.UpdateLayout();
+        }
+
+        var rtb = RenderElement(clientRoot, dpiScale, window.Background ?? Brushes.White, targetLogicalWidth, targetLogicalHeight);
         return SaveAndVerify(rtb, outputPath);
     }
 
@@ -69,12 +86,24 @@ internal static class ScreenshotCapturer
         Window window,
         Button tileButton,
         string outputPath,
-        double dpiScale = 2.0)
+        double dpiScale = 2.0,
+        double? targetLogicalWidth = null,
+        double? targetLogicalHeight = null)
     {
         ArgumentNullException.ThrowIfNull(window);
         ArgumentNullException.ThrowIfNull(tileButton);
 
         var root = GetWindowClientRoot(window);
+        TextOptions.SetTextRenderingMode(root, TextRenderingMode.Grayscale);
+
+        if (targetLogicalWidth.HasValue && targetLogicalHeight.HasValue)
+        {
+            var desired = new Size(targetLogicalWidth.Value, targetLogicalHeight.Value);
+            root.Measure(desired);
+            root.Arrange(new Rect(desired));
+            root.UpdateLayout();
+            WaitForFullRender(120);
+        }
 
         var menu = tileButton.ContextMenu
             ?? throw new InvalidOperationException("Target tile button does not have a ContextMenu.");
@@ -90,6 +119,7 @@ internal static class ScreenshotCapturer
         try
         {
             menu.ApplyTemplate();
+            TextOptions.SetTextRenderingMode(menu, TextRenderingMode.Grayscale);
             menu.UpdateLayout();
             WaitForFullRender(260);
 
@@ -102,7 +132,7 @@ internal static class ScreenshotCapturer
             }
 
             // 1. Render the live base MainWindow client area
-            var baseRtb = RenderElement(root, dpiScale, window.Background ?? Brushes.White);
+            var baseRtb = RenderElement(root, dpiScale, window.Background ?? Brushes.White, targetLogicalWidth, targetLogicalHeight);
 
             // 2. Render the live realized ContextMenu itself at matching DPI and verify non-blank
             var menuRtb = RenderElement(menu, dpiScale, Brushes.Transparent);
@@ -114,14 +144,16 @@ internal static class ScreenshotCapturer
             }
 
             // 3. Determine logical anchor coordinates relative to root, clamped cleanly inside bounds
+            var rootLogicalW = targetLogicalWidth ?? root.ActualWidth;
+            var rootLogicalH = targetLogicalHeight ?? root.ActualHeight;
             var tileTopLeft = tileButton.TransformToAncestor(root).Transform(new Point(0, 0));
             var menuLogicalW = menu.ActualWidth > 0 ? menu.ActualWidth : menu.DesiredSize.Width;
             var menuLogicalH = menu.ActualHeight > 0 ? menu.ActualHeight : menu.DesiredSize.Height;
 
             var x = tileTopLeft.X + tileButton.ActualWidth * 0.48;
             var y = tileTopLeft.Y + tileButton.ActualHeight * 0.55;
-            x = Math.Max(16, Math.Min(x, root.ActualWidth - menuLogicalW - 24));
-            y = Math.Max(16, Math.Min(y, root.ActualHeight - menuLogicalH - 24));
+            x = Math.Max(16, Math.Min(x, rootLogicalW - menuLogicalW - 24));
+            y = Math.Max(16, Math.Min(y, rootLogicalH - menuLogicalH - 24));
 
             // 4. Composite base window + subtle shadow + real ContextMenu at matching 192 DPI
             var dpi = 96.0 * dpiScale;
@@ -132,7 +164,7 @@ internal static class ScreenshotCapturer
             var visual = new DrawingVisual();
             using (var dc = visual.RenderOpen())
             {
-                dc.DrawImage(baseRtb, new Rect(0, 0, root.ActualWidth, root.ActualHeight));
+                dc.DrawImage(baseRtb, new Rect(0, 0, rootLogicalW, rootLogicalH));
 
                 // Draw subtle elevation shadow matching Windows 11 flyout chrome
                 var shadowBrush = new SolidColorBrush(Color.FromArgb(42, 0, 0, 0));
@@ -246,10 +278,15 @@ internal static class ScreenshotCapturer
         throw new InvalidOperationException($"Window '{window.Title}' has no rendered visual root.");
     }
 
-    private static RenderTargetBitmap RenderElement(FrameworkElement element, double dpiScale, Brush background)
+    private static RenderTargetBitmap RenderElement(
+        FrameworkElement element,
+        double dpiScale,
+        Brush background,
+        double? overrideWidth = null,
+        double? overrideHeight = null)
     {
-        var width = element.ActualWidth > 0 ? element.ActualWidth : element.DesiredSize.Width;
-        var height = element.ActualHeight > 0 ? element.ActualHeight : element.DesiredSize.Height;
+        var width = overrideWidth ?? (element.ActualWidth > 0 ? element.ActualWidth : element.DesiredSize.Width);
+        var height = overrideHeight ?? (element.ActualHeight > 0 ? element.ActualHeight : element.DesiredSize.Height);
 
         if (width <= 0 || height <= 0)
         {

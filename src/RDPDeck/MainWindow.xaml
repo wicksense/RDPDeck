@@ -702,16 +702,18 @@
                 BorderBrush="{DynamicResource DividerBrush}"
                 BorderThickness="0,1,0,0"
                 Padding="20,7">
-            <DockPanel>
+            <DockPanel LastChildFill="False">
                 <TextBlock DockPanel.Dock="Left"
                            Text="{Binding ConnectionCountSummary}"
                            FontSize="11.5"
                            Foreground="{DynamicResource TextMutedBrush}"
+                           Margin="0,0,16,0"
                            VerticalAlignment="Center" />
                 <TextBlock DockPanel.Dock="Right"
                            Text="Click a tile to launch Microsoft Remote Desktop Connection (mstsc.exe) · Right-click for options"
                            FontSize="11.5"
                            Foreground="{DynamicResource TextMutedBrush}"
+                           TextTrimming="CharacterEllipsis"
                            VerticalAlignment="Center" />
             </DockPanel>
         </Border>

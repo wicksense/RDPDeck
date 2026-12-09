@@ -118,20 +118,24 @@ public static class Program
 
             var results = new List<CaptureMetrics>();
 
-            // 1. Main dashboard — Light Mode (Grid view)
+            // 1. Main dashboard — Light Mode (Grid view at full 1160x780 desktop size)
             themeManager.ApplyTheme(ThemePreference.Light);
             viewModel.ViewMode = ViewMode.Grid;
             results.Add(LogCapture(ScreenshotCapturer.CaptureWindowClient(
                 mainWindow,
                 Path.Combine(outputDir, "01-main-light.png"),
-                dpiScale)));
+                dpiScale,
+                targetLogicalWidth: 1160,
+                targetLogicalHeight: 780)));
 
-            // 2. Main dashboard — Dark Mode (Grid view)
+            // 2. Main dashboard — Dark Mode (Grid view at full 1160x780 desktop size)
             themeManager.ApplyTheme(ThemePreference.Dark);
             results.Add(LogCapture(ScreenshotCapturer.CaptureWindowClient(
                 mainWindow,
                 Path.Combine(outputDir, "02-main-dark.png"),
-                dpiScale)));
+                dpiScale,
+                targetLogicalWidth: 1160,
+                targetLogicalHeight: 780)));
 
             // 3. Compact list view (Light Mode)
             themeManager.ApplyTheme(ThemePreference.Light);
@@ -139,7 +143,9 @@ public static class Program
             results.Add(LogCapture(ScreenshotCapturer.CaptureWindowClient(
                 mainWindow,
                 Path.Combine(outputDir, "03-compact-list.png"),
-                dpiScale)));
+                dpiScale,
+                targetLogicalWidth: 1160,
+                targetLogicalHeight: 760)));
 
             // 4. Connection context menu (Light Mode, Grid view, real ContextMenu on Engineering Dev Box)
             viewModel.ViewMode = ViewMode.Grid;
@@ -150,41 +156,47 @@ public static class Program
                 mainWindow,
                 targetTileButton,
                 Path.Combine(outputDir, "04-context-menu.png"),
-                dpiScale)));
+                dpiScale,
+                targetLogicalWidth: 1160,
+                targetLogicalHeight: 780)));
 
-            // 5. Add/Edit Connection dialog (editing DMZ Jump Bastion with Optional Native RDC Settings expanded)
+            // 5. Add/Edit Connection dialog (full unclipped height showing General, Icon picker, and expanded Optional Native RDC Settings)
             var bastionProfile = viewModel.Config.Connections.Single(c => c.Id == "conn-bastion");
             var editorDialog = new ConnectionEditorDialog(viewModel, bastionProfile, themeManager)
             {
                 WindowStartupLocation = WindowStartupLocation.Manual,
                 Left = 100,
-                Top = 60,
+                Top = 20,
                 Width = 580,
-                Height = 760,
+                Height = 740,
                 ShowActivated = false
             };
             editorDialog.Show();
             results.Add(LogCapture(ScreenshotCapturer.CaptureWindowClient(
                 editorDialog,
                 Path.Combine(outputDir, "05-connection-editor.png"),
-                dpiScale)));
+                dpiScale,
+                targetLogicalWidth: 564,
+                targetLogicalHeight: 920)));
             editorDialog.Close();
 
-            // 6. Settings dialog (showing Appearance, Behavior, Portability, and Windows RDC History & Recovery)
+            // 6. Settings dialog (full unclipped height showing Appearance, Behavior, Portability, and Windows RDC History & Recovery)
             var settingsDialog = new SettingsDialog(viewModel, themeManager)
             {
                 WindowStartupLocation = WindowStartupLocation.Manual,
                 Left = 100,
-                Top = 60,
+                Top = 20,
                 Width = 600,
-                Height = 760,
+                Height = 740,
                 ShowActivated = false
             };
             settingsDialog.Show();
             results.Add(LogCapture(ScreenshotCapturer.CaptureWindowClient(
                 settingsDialog,
                 Path.Combine(outputDir, "06-settings-dialog.png"),
-                dpiScale)));
+                dpiScale,
+                targetLogicalWidth: 584,
+                targetLogicalHeight: 940)));
             settingsDialog.Close();
 
             // 7. Windows RDC history removal confirmation dialog (multi-MRU notice + open mstsc.exe warning)

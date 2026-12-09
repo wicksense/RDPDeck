@@ -47,21 +47,40 @@ public sealed class ThemeManager : IDisposable
         var nextDictionary = new ResourceDictionary { Source = targetUri };
 
         var merged = app.Resources.MergedDictionaries;
-        if (_activePaletteDictionary is not null)
+        var existingIdx = -1;
+        for (var i = 0; i < merged.Count; i++)
         {
-            var existingIdx = merged.IndexOf(_activePaletteDictionary);
-            if (existingIdx >= 0)
+            var src = merged[i].Source?.OriginalString;
+            if (merged[i] == _activePaletteDictionary
+                || (src is not null
+                    && (src.EndsWith("LightTheme.xaml", StringComparison.OrdinalIgnoreCase)
+                        || src.EndsWith("DarkTheme.xaml", StringComparison.OrdinalIgnoreCase))))
             {
-                merged[existingIdx] = nextDictionary;
+                existingIdx = i;
+                break;
             }
-            else
-            {
-                merged.Insert(0, nextDictionary);
-            }
+        }
+
+        if (existingIdx >= 0)
+        {
+            merged[existingIdx] = nextDictionary;
         }
         else
         {
             merged.Insert(0, nextDictionary);
+        }
+
+        // Remove any stray duplicate Light/Dark palette dictionaries so the active palette always wins
+        for (var i = merged.Count - 1; i >= 0; i--)
+        {
+            if (i == existingIdx) continue;
+            var src = merged[i].Source?.OriginalString;
+            if (src is not null
+                && (src.EndsWith("LightTheme.xaml", StringComparison.OrdinalIgnoreCase)
+                    || src.EndsWith("DarkTheme.xaml", StringComparison.OrdinalIgnoreCase)))
+            {
+                merged.RemoveAt(i);
+            }
         }
 
         _activePaletteDictionary = nextDictionary;

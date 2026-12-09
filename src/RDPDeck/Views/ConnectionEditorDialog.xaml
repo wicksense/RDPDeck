@@ -118,7 +118,7 @@
                 <!-- Icon Picker -->
                 <Border Style="{StaticResource SettingsCardStyle}">
                     <StackPanel>
-                        <DockPanel Margin="0,0,0,10">
+                        <DockPanel LastChildFill="False" Margin="0,0,0,10">
                             <TextBlock DockPanel.Dock="Left"
                                        Text="Icon"
                                        FontSize="14"
