@@ -1,6 +1,8 @@
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
-     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Fragment>
+    <!-- Pull in WixUI_Common section (bitmaps, UIText, WixUICostingPopupOptOut) without pulling uica.dll -->
+    <BinaryRef Id="WixUI_Bmp_Banner" />
+
     <UI Id="RDPDeck_InstallUI">
       <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
       <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" Bold="yes" />
@@ -62,7 +64,5 @@
                Order="1" />
       <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
     </UI>
-
-    <ui:WixUI Id="WixUI_Common" />
   </Fragment>
 </Wix>
