@@ -40,8 +40,21 @@ Automated unit tests (`RDPDeck.Core.Tests`) verify core logic on Linux and Windo
 
 - [ ] Manually add IPv4, IPv6 (`[2001:db8::10]:3390`), hostname, and FQDN connections; verify invalid/injection inputs show clear validation errors.
 - [ ] Edit friendly name, description, username hint, group, favorite star, built-in icon, and custom PNG/ICO icon; click **Refresh** (`F5`) and verify custom metadata is preserved.
-- [ ] Right-click a tile and verify all context menu actions: **Connect**, **Edit...**, **Add/Remove Favorite**, **Move to Group**, **Move Up / Down**, **Duplicate Connection**, **Copy Endpoint**, **Hide from RDPDeck / Delete Connection**.
-- [ ] Hide a discovered connection, click **Refresh** (`F5`), and verify it does **not** reappear; open **Hidden (N)** and restore it.
+- [ ] Right-click a tile and verify all context menu actions: **Connect**, **Edit...**, **Add/Remove Favorite**, **Move to Group**, **Move Up / Down**, **Duplicate Connection**, **Copy Endpoint**, **Hide from RDPDeck**, **Delete from RDPDeck**, and **Remove from Windows RDC History...**.
+- [ ] Verify **Remove from Windows RDC History...** is **enabled** only when matching MRU entries exist in `HKCU\Software\Microsoft\Terminal Server Client\Default`, and **disabled** for manual-only connections with no matching MRU entry.
+- [ ] Hide a discovered connection via **Hide from RDPDeck**, click **Refresh** (`F5`), verify it does not reappear and Windows RDC registry history is unchanged, then restore it from **Hidden / Excluded**.
+- [ ] Delete a discovered connection via **Delete from RDPDeck**, click **Refresh** (`F5`) and restart RDPDeck, verify it does **not** reappear and Windows RDC history is unchanged, then restore it independently via **Hidden & Deleted Connections** (also accessible in Settings).
+- [ ] Create a second manual profile targeting the same endpoint as a discovered connection, then use **Remove from Windows RDC History...** on the discovered connection:
+  - [ ] Confirm the dialog displays the connection's friendly name, exact endpoint, matching MRU entry count (when > 1), and has **Cancel** focused as the default button.
+  - [ ] Open `mstsc.exe` and re-open the confirmation dialog; verify the warning about Remote Desktop Connection being open appears and confirm `mstsc.exe` is **never terminated**.
+  - [ ] Close `mstsc.exe`, confirm **Remove**, and verify via `regedit.exe` that:
+    - Only matching `MRU*` values under `HKCU\Software\Microsoft\Terminal Server Client\Default` were deleted.
+    - Unrelated `MRU*` values were preserved at their original indices (not renumbered) and the `Default` key was not deleted.
+    - `HKCU\Software\Microsoft\Terminal Server Client\Servers` (including `UsernameHint` and `CertHash`) was **not modified**.
+    - The separate manual profile for the same endpoint in RDPDeck was **not deleted**.
+    - A local backup JSON containing only affected MRU value names, types, endpoint values, and deletion timestamp was created in `%LOCALAPPDATA%\RDPDeck\Backups\RdcHistory\`.
+- [ ] Verify **Settings → Restore Windows RDC History...** restores deleted MRU entries cleanly, does **not** overwrite an unrelated MRU value occupying the same slot, and clearly reports any conflicts.
+- [ ] Verify exported portable JSON configuration does **not** include local RDC history backup files.
 - [ ] Create, rename, reorder, and delete a group; verify deleting a group moves its connections to Ungrouped rather than deleting them.
 - [ ] Import an `.rdp` file containing both valid settings and test security-sensitive entries (`password 51`, `authentication level:i:0`, `alternate shell`) and verify the review dialog explicitly reports stripped credentials and blocked settings.
 - [ ] Configure optional RDC settings (`/f`, `/multimon`, custom resolution, `/admin`, RD Gateway) on a connection and confirm `mstsc.exe` launches with the expected options.

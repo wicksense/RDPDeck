@@ -23,7 +23,7 @@ public partial class HiddenConnectionsDialog : Window
         _themeManager.ApplyWindowChrome(this);
     }
 
-    private void OnRestoreOneClick(object sender, RoutedEventArgs e)
+    private void OnRestoreHiddenClick(object sender, RoutedEventArgs e)
     {
         if (sender is FrameworkElement { Tag: string id })
         {
@@ -31,8 +31,21 @@ public partial class HiddenConnectionsDialog : Window
         }
     }
 
-    private void OnRestoreAllClick(object sender, RoutedEventArgs e)
+    private void OnRestoreAllHiddenClick(object sender, RoutedEventArgs e)
     {
         _viewModel.RestoreAllHiddenConnections();
+    }
+
+    private void OnRestoreDeletedClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string normalizedKey })
+        {
+            _viewModel.RestoreDeletedExclusion(normalizedKey);
+        }
+    }
+
+    private void OnRestoreAllDeletedClick(object sender, RoutedEventArgs e)
+    {
+        _viewModel.RestoreAllDeletedExclusions();
     }
 }

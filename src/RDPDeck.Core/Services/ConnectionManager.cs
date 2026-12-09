@@ -185,6 +185,140 @@ public sealed class ConnectionManager
         return true;
     }
 
+    public static bool DeleteFromRdpDeck(
+        RdpDeckConfig config,
+        string connectionId,
+        bool forceDiscoveryExclusion = false,
+        DateTimeOffset? utcNow = null)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+
+        var conn = config.Connections.FirstOrDefault(c => string.Equals(c.Id, connectionId, StringComparison.Ordinal));
+        if (conn is null)
+        {
+            return false;
+        }
+
+        // Remove ONLY the selected connection profile; never remove other manual profiles
+        // that happen to reference the same endpoint.
+        config.Connections.Remove(conn);
+
+        if (conn.Source == ConnectionSource.Discovered || forceDiscoveryExclusion)
+        {
+            var normalizedKey = conn.DiscoveredKey;
+            if (string.IsNullOrWhiteSpace(normalizedKey))
+            {
+                var parsed = EndpointParser.TryParse(conn.OriginalEndpoint, conn.Port);
+                if (parsed.IsValid && parsed.Endpoint is not null)
+                {
+                    normalizedKey = parsed.Endpoint.NormalizedKey;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(normalizedKey))
+            {
+                config.HiddenDiscoveredKeys.RemoveAll(k => string.Equals(k, normalizedKey, StringComparison.Ordinal));
+
+                var existing = config.DeletedDiscoveredExclusions.FirstOrDefault(e =>
+                    string.Equals(e.NormalizedKey, normalizedKey, StringComparison.Ordinal));
+
+                if (existing is null)
+                {
+                    config.DeletedDiscoveredExclusions.Add(new DeletedDiscoveredExclusion
+                    {
+                        NormalizedKey = normalizedKey,
+                        OriginalEndpoint = conn.OriginalEndpoint,
+                        FriendlyName = conn.DisplayTitle,
+                        DeletedAtUtc = utcNow ?? DateTimeOffset.UtcNow
+                    });
+                }
+                else
+                {
+                    existing.OriginalEndpoint = conn.OriginalEndpoint;
+                    existing.FriendlyName = conn.DisplayTitle;
+                    existing.DeletedAtUtc = utcNow ?? DateTimeOffset.UtcNow;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    public static bool RestoreDeletedExclusion(
+        RdpDeckConfig config,
+        string normalizedKey,
+        out ConnectionProfile? restoredProfile)
+    {
+        restoredProfile = null;
+        ArgumentNullException.ThrowIfNull(config);
+
+        var exclusion = config.DeletedDiscoveredExclusions.FirstOrDefault(e =>
+            string.Equals(e.NormalizedKey, normalizedKey, StringComparison.Ordinal));
+        if (exclusion is null)
+        {
+            return false;
+        }
+
+        config.DeletedDiscoveredExclusions.Remove(exclusion);
+
+        // If an existing discovered profile already matches, simply ensure it is visible
+        var existing = config.Connections.FirstOrDefault(c =>
+            c.Source == ConnectionSource.Discovered
+            && string.Equals(c.DiscoveredKey, normalizedKey, StringComparison.Ordinal));
+
+        if (existing is not null)
+        {
+            existing.IsHidden = false;
+            restoredProfile = existing;
+            return true;
+        }
+
+        // Recreate the local connection independently of Windows RDC history
+        var parsed = EndpointParser.TryParse(exclusion.OriginalEndpoint);
+        if (parsed.IsValid && parsed.Endpoint is not null)
+        {
+            var nextSortOrder = config.Connections.Count == 0
+                ? 0
+                : config.Connections.Max(c => c.SortOrder) + 1;
+
+            restoredProfile = new ConnectionProfile
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                FriendlyName = string.IsNullOrWhiteSpace(exclusion.FriendlyName)
+                    ? parsed.Endpoint.Host
+                    : exclusion.FriendlyName,
+                OriginalEndpoint = parsed.Endpoint.OriginalEndpoint,
+                Host = parsed.Endpoint.Host,
+                Port = parsed.Endpoint.Port,
+                Source = ConnectionSource.Discovered,
+                DiscoveredKey = normalizedKey,
+                IconKey = BuiltInIcons.DefaultIconKey,
+                SortOrder = nextSortOrder
+            };
+
+            config.Connections.Add(restoredProfile);
+        }
+
+        return true;
+    }
+
+    public static int RestoreAllDeletedExclusions(RdpDeckConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+
+        var keys = config.DeletedDiscoveredExclusions.Select(e => e.NormalizedKey).ToList();
+        var count = 0;
+        foreach (var key in keys)
+        {
+            if (RestoreDeletedExclusion(config, key, out _))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
     public static bool DeleteManualOrHideDiscovered(RdpDeckConfig config, string connectionId)
     {
         ArgumentNullException.ThrowIfNull(config);

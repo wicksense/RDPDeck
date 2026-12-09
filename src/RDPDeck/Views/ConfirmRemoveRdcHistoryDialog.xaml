@@ -1,0 +1,129 @@
+<Window x:Class="RDPDeck.Views.ConfirmRemoveRdcHistoryDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Remove from Windows RDC history?"
+        Width="520"
+        SizeToContent="Height"
+        MinWidth="460"
+        MaxWidth="580"
+        ResizeMode="NoResize"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource AppBackgroundBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
+        FontFamily="Segoe UI Variable Text, Segoe UI, sans-serif"
+        UseLayoutRounding="True"
+        SourceInitialized="OnSourceInitialized"
+        Loaded="OnDialogLoaded">
+
+    <Grid Margin="22">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Heading -->
+        <TextBlock Grid.Row="0"
+                   Text="Remove from Windows RDC history?"
+                   FontSize="17"
+                   FontWeight="SemiBold"
+                   Foreground="{DynamicResource TextPrimaryBrush}"
+                   Margin="0,0,0,12" />
+
+        <!-- Target Connection Card -->
+        <Border Grid.Row="1"
+                Background="{DynamicResource SurfaceBrush}"
+                BorderBrush="{DynamicResource CardBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="14,10"
+                Margin="0,0,0,12">
+            <StackPanel>
+                <TextBlock x:Name="FriendlyNameText"
+                           FontSize="14"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
+                           TextTrimming="CharacterEllipsis" />
+                <TextBlock x:Name="EndpointText"
+                           FontSize="12.5"
+                           FontFamily="Cascadia Mono, Consolas, monospace"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           Margin="0,2,0,0"
+                           TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+        </Border>
+
+        <!-- Required Explanation -->
+        <StackPanel Grid.Row="2" Margin="0,0,0,12">
+            <TextBlock Text="This will remove the selected connection from the Windows Remote Desktop Connection history and RDPDeck."
+                       FontSize="13"
+                       Foreground="{DynamicResource TextPrimaryBrush}"
+                       TextWrapping="Wrap"
+                       Margin="0,0,0,8" />
+            <TextBlock Text="Saved credentials, certificate information, and the remote computer will not be affected. You can reconnect manually using Remote Desktop Connection."
+                       FontSize="12.5"
+                       Foreground="{DynamicResource TextSecondaryBrush}"
+                       TextWrapping="Wrap" />
+        </StackPanel>
+
+        <!-- Multiple MRU Entries Notice -->
+        <Border x:Name="MultipleMatchesBanner"
+                Grid.Row="3"
+                Background="{DynamicResource InfoBannerBackgroundBrush}"
+                BorderBrush="{DynamicResource InfoBannerBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="12,8"
+                Margin="0,0,0,10"
+                Visibility="Collapsed">
+            <TextBlock x:Name="MultipleMatchesText"
+                       FontSize="12"
+                       Foreground="{DynamicResource InfoBannerForegroundBrush}"
+                       TextWrapping="Wrap" />
+        </Border>
+
+        <!-- Open mstsc.exe Warning -->
+        <Border x:Name="MstscOpenBanner"
+                Grid.Row="4"
+                Background="{DynamicResource WarningBannerBackgroundBrush}"
+                BorderBrush="{DynamicResource WarningBannerBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="12,8"
+                Margin="0,0,0,12"
+                Visibility="Collapsed">
+            <TextBlock Text="Remote Desktop Connection is currently open and may retain or rewrite its connection history. Closing Remote Desktop Connection before proceeding is recommended."
+                       FontSize="12"
+                       Foreground="{DynamicResource WarningBannerForegroundBrush}"
+                       TextWrapping="Wrap" />
+        </Border>
+
+        <!-- Action Buttons (Cancel is the default!) -->
+        <DockPanel Grid.Row="5" Margin="0,6,0,0">
+            <TextBlock DockPanel.Dock="Left"
+                       Text="A local backup is saved automatically before deletion."
+                       FontSize="11.5"
+                       Foreground="{DynamicResource TextMutedBrush}"
+                       VerticalAlignment="Center" />
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="CancelButton"
+                        Content="Cancel"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        IsDefault="True"
+                        IsCancel="True"
+                        MinWidth="88"
+                        Margin="0,0,8,0"
+                        AutomationProperties.Name="Cancel removal" />
+                <Button x:Name="RemoveButton"
+                        Content="Remove"
+                        Style="{StaticResource PrimaryButtonStyle}"
+                        MinWidth="88"
+                        Click="OnRemoveClick"
+                        AutomationProperties.Name="Remove from Windows RDC history" />
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>

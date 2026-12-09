@@ -215,6 +215,22 @@ public sealed class AppPreferences
     };
 }
 
+public sealed class DeletedDiscoveredExclusion
+{
+    public string NormalizedKey { get; set; } = string.Empty;
+    public string OriginalEndpoint { get; set; } = string.Empty;
+    public string? FriendlyName { get; set; }
+    public DateTimeOffset DeletedAtUtc { get; set; } = DateTimeOffset.UtcNow;
+
+    public DeletedDiscoveredExclusion Clone() => new()
+    {
+        NormalizedKey = NormalizedKey,
+        OriginalEndpoint = OriginalEndpoint,
+        FriendlyName = FriendlyName,
+        DeletedAtUtc = DeletedAtUtc
+    };
+}
+
 public sealed class RdpDeckConfig
 {
     public const int CurrentSchemaVersion = 1;
@@ -226,6 +242,7 @@ public sealed class RdpDeckConfig
     public List<ConnectionProfile> Connections { get; set; } = [];
     public List<CustomIconAsset> CustomIcons { get; set; } = [];
     public List<string> HiddenDiscoveredKeys { get; set; } = [];
+    public List<DeletedDiscoveredExclusion> DeletedDiscoveredExclusions { get; set; } = [];
 
     public RdpDeckConfig Clone() => new()
     {
@@ -235,6 +252,7 @@ public sealed class RdpDeckConfig
         Groups = Groups.Select(g => g.Clone()).ToList(),
         Connections = Connections.Select(c => c.Clone()).ToList(),
         CustomIcons = CustomIcons.Select(i => i.Clone()).ToList(),
-        HiddenDiscoveredKeys = [.. HiddenDiscoveredKeys]
+        HiddenDiscoveredKeys = [.. HiddenDiscoveredKeys],
+        DeletedDiscoveredExclusions = DeletedDiscoveredExclusions.Select(e => e.Clone()).ToList()
     };
 }

@@ -38,7 +38,11 @@
             <MenuItem Header="Duplicate Connection" Click="OnContextDuplicateClick" />
             <MenuItem Header="Copy Endpoint" Click="OnContextCopyEndpointClick" />
             <Separator />
-            <MenuItem Header="{Binding RemoveMenuLabel}" Click="OnContextRemoveOrHideClick" />
+            <MenuItem Header="Hide from RDPDeck" Click="OnContextHideClick" />
+            <MenuItem Header="Delete from RDPDeck" Click="OnContextDeleteClick" />
+            <MenuItem Header="Remove from Windows RDC History..."
+                      Tag="RemoveWindowsHistoryItem"
+                      Click="OnContextRemoveWindowsHistoryClick" />
         </ContextMenu>
 
         <!-- Grid Tile Template -->
@@ -450,16 +454,16 @@
 
                     <!-- Right Toolbar Controls -->
                     <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                        <!-- Hidden Connections Button (visible when any are hidden) -->
+                        <!-- Hidden & Deleted Exclusions Button (visible when any are hidden or excluded) -->
                         <Button Style="{StaticResource GhostButtonStyle}"
                                 Click="OnManageHiddenClick"
                                 Margin="0,0,10,0"
-                                ToolTip="View and restore hidden discovered connections"
-                                AutomationProperties.Name="Hidden Connections"
-                                Visibility="{Binding HasHiddenConnections, Converter={StaticResource BoolToVisibility}}">
+                                ToolTip="View and restore hidden or deleted discovered connections"
+                                AutomationProperties.Name="Hidden and Deleted Connections"
+                                Visibility="{Binding HasHiddenOrExcludedConnections, Converter={StaticResource BoolToVisibility}}">
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Hidden (" Foreground="{DynamicResource TextSecondaryBrush}" />
-                                <TextBlock Text="{Binding HiddenCount}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                <TextBlock Text="Hidden / Excluded (" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                <TextBlock Text="{Binding HiddenAndExcludedCount}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" />
                                 <TextBlock Text=")" Foreground="{DynamicResource TextSecondaryBrush}" />
                             </StackPanel>
                         </Button>

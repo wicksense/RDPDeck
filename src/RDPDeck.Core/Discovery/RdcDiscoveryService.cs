@@ -35,7 +35,8 @@ public sealed record DiscoveryMergeResult(
     int UpdatedCount,
     int SkippedInvalidCount,
     int SkippedHiddenCount,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    int SkippedExcludedCount = 0);
 
 public sealed class RdcDiscoveryService
 {
@@ -129,6 +130,11 @@ public sealed class RdcDiscoveryService
 
         var parsedResult = ParseAndDeduplicate(snapshot);
         var hiddenKeySet = new HashSet<string>(config.HiddenDiscoveredKeys, StringComparer.Ordinal);
+        var deletedExclusionKeySet = new HashSet<string>(
+            config.DeletedDiscoveredExclusions
+                .Select(e => e.NormalizedKey)
+                .Where(k => !string.IsNullOrWhiteSpace(k)),
+            StringComparer.Ordinal);
 
         // Index existing discovered connections by DiscoveredKey (falling back to normalized endpoint for legacy entries)
         var existingDiscovered = new Dictionary<string, ConnectionProfile>(StringComparer.Ordinal);
@@ -158,10 +164,17 @@ public sealed class RdcDiscoveryService
         var added = 0;
         var updated = 0;
         var skippedHidden = 0;
+        var skippedExcluded = 0;
 
         foreach (var discovered in parsedResult.Connections)
         {
             var key = discovered.Endpoint.NormalizedKey;
+
+            if (deletedExclusionKeySet.Contains(key))
+            {
+                skippedExcluded++;
+                continue;
+            }
 
             if (existingDiscovered.TryGetValue(key, out var existing))
             {
@@ -232,6 +245,7 @@ public sealed class RdcDiscoveryService
             UpdatedCount: updated,
             SkippedInvalidCount: parsedResult.SkippedInvalidCount,
             SkippedHiddenCount: skippedHidden,
-            Warnings: parsedResult.Warnings);
+            Warnings: parsedResult.Warnings,
+            SkippedExcludedCount: skippedExcluded);
     }
 }

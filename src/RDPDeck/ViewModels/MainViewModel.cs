@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows.Input;
 using RDPDeck.Core.Discovery;
+using RDPDeck.Core.History;
 using RDPDeck.Core.Launching;
 using RDPDeck.Core.Models;
 using RDPDeck.Core.Query;
@@ -26,6 +27,9 @@ public sealed class MainViewModel : ObservableObject
     private readonly IRdpLauncher _launcher;
     private readonly WindowsStartupManager? _startupManager;
     private readonly Action<ThemePreference>? _applyTheme;
+    private readonly RdcHistoryManager? _historyManager;
+    private readonly IRdcHistoryBackupStore? _backupStore;
+    private readonly IRdcProcessInspector? _processInspector;
     private readonly RdcDiscoveryService _discoveryService = new();
     private readonly RdpFileParser _rdpFileParser = new();
     private readonly ConfigPortabilityService _portabilityService = new();
@@ -41,17 +45,24 @@ public sealed class MainViewModel : ObservableObject
         IRdcRegistryReader registryReader,
         IRdpLauncher launcher,
         WindowsStartupManager? startupManager = null,
-        Action<ThemePreference>? applyTheme = null)
+        Action<ThemePreference>? applyTheme = null,
+        RdcHistoryManager? historyManager = null,
+        IRdcHistoryBackupStore? backupStore = null,
+        IRdcProcessInspector? processInspector = null)
     {
         _configStore = configStore ?? throw new ArgumentNullException(nameof(configStore));
         _registryReader = registryReader ?? throw new ArgumentNullException(nameof(registryReader));
         _launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
         _startupManager = startupManager;
         _applyTheme = applyTheme;
+        _historyManager = historyManager;
+        _backupStore = backupStore;
+        _processInspector = processInspector;
 
         Sections = [];
         Groups = [];
         HiddenConnections = [];
+        DeletedExclusions = [];
 
         LaunchCommand = new RelayCommand<ConnectionTileViewModel>(tile =>
         {
@@ -88,10 +99,12 @@ public sealed class MainViewModel : ObservableObject
 
     public RdpDeckConfig Config => _config;
     public string ConfigDirectory => _configStore.ConfigDirectory;
+    public string RdcHistoryBackupDirectory => _backupStore?.BackupDirectory ?? RdcHistoryBackupStore.GetDefaultBackupDirectory();
 
     public ObservableCollection<ConnectionSectionViewModel> Sections { get; }
     public ObservableCollection<ConnectionGroup> Groups { get; }
     public ObservableCollection<ConnectionProfile> HiddenConnections { get; }
+    public ObservableCollection<DeletedDiscoveredExclusion> DeletedExclusions { get; }
 
     public ICommand LaunchCommand { get; }
     public ICommand ToggleFavoriteCommand { get; }
@@ -213,6 +226,10 @@ public sealed class MainViewModel : ObservableObject
 
     public bool HasHiddenConnections => HiddenConnections.Count > 0;
     public int HiddenCount => HiddenConnections.Count;
+    public bool HasDeletedExclusions => DeletedExclusions.Count > 0;
+    public int DeletedExclusionCount => DeletedExclusions.Count;
+    public bool HasHiddenOrExcludedConnections => HasHiddenConnections || HasDeletedExclusions;
+    public int HiddenAndExcludedCount => HiddenCount + DeletedExclusionCount;
     public int VisibleConnectionCount => _config.Connections.Count(c => !c.IsHidden);
     public bool HasNoConnections => VisibleConnectionCount == 0 && !HasSearchQuery;
     public bool HasNoSearchMatches => VisibleConnectionCount > 0 && HasSearchQuery && Sections.All(s => s.Count == 0);
@@ -223,7 +240,10 @@ public sealed class MainViewModel : ObservableObject
         {
             var visible = VisibleConnectionCount;
             var label = visible == 1 ? "1 connection" : $"{visible} connections";
-            return HiddenCount > 0 ? $"{label} · {HiddenCount} hidden" : label;
+            var extras = new List<string>();
+            if (HiddenCount > 0) extras.Add($"{HiddenCount} hidden");
+            if (DeletedExclusionCount > 0) extras.Add($"{DeletedExclusionCount} excluded");
+            return extras.Count > 0 ? $"{label} · {string.Join(" · ", extras)}" : label;
         }
     }
 
@@ -423,14 +443,30 @@ public sealed class MainViewModel : ObservableObject
         ShowStatus($"Created duplicate profile '{dup.DisplayTitle}'.", StatusSeverity.Info);
     }
 
-    public void HideOrDeleteConnection(string connectionId)
+    public void HideConnection(string connectionId)
+    {
+        var conn = _config.Connections.FirstOrDefault(c => string.Equals(c.Id, connectionId, StringComparison.Ordinal));
+        if (conn is null) return;
+
+        var title = conn.DisplayTitle;
+        if (!ConnectionManager.HideConnection(_config, connectionId))
+        {
+            return;
+        }
+
+        SaveConfigSafe();
+        RebuildView();
+        ShowStatus($"Hidden '{title}' from RDPDeck. Windows RDC history was not modified.", StatusSeverity.Info);
+    }
+
+    public void DeleteConnectionFromRdpDeck(string connectionId)
     {
         var conn = _config.Connections.FirstOrDefault(c => string.Equals(c.Id, connectionId, StringComparison.Ordinal));
         if (conn is null) return;
 
         var title = conn.DisplayTitle;
         var wasDiscovered = conn.Source == ConnectionSource.Discovered;
-        if (!ConnectionManager.DeleteManualOrHideDiscovered(_config, connectionId))
+        if (!ConnectionManager.DeleteFromRdpDeck(_config, connectionId))
         {
             return;
         }
@@ -440,9 +476,143 @@ public sealed class MainViewModel : ObservableObject
 
         ShowStatus(
             wasDiscovered
-                ? $"Hidden '{title}' from RDPDeck. Windows RDC history was not modified."
-                : $"Deleted '{title}' from RDPDeck.",
+                ? $"Deleted '{title}' from RDPDeck and excluded it from automatic discovery. Windows RDC history was not modified."
+                : $"Deleted '{title}' from RDPDeck. Windows RDC history was not modified.",
             StatusSeverity.Info);
+    }
+
+    public IReadOnlyList<RdcMruRegistryValue> FindMatchingWindowsMruEntries(ConnectionProfile profile)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        return _historyManager is null
+            ? []
+            : _historyManager.FindMatchingEntries(profile.OriginalEndpoint, profile.Port);
+    }
+
+    public bool IsMstscCurrentlyRunning() => _processInspector?.IsMstscRunning() ?? false;
+
+    public RdcHistoryDeleteResult RemoveFromWindowsRdcHistory(string connectionId)
+    {
+        var conn = _config.Connections.FirstOrDefault(c => string.Equals(c.Id, connectionId, StringComparison.Ordinal));
+        if (conn is null)
+        {
+            return new RdcHistoryDeleteResult(
+                RdcHistoryDeleteOutcome.Failed,
+                [],
+                [],
+                null,
+                false,
+                "Selected connection was not found.");
+        }
+
+        if (_historyManager is null)
+        {
+            return new RdcHistoryDeleteResult(
+                RdcHistoryDeleteOutcome.Failed,
+                [],
+                [],
+                null,
+                false,
+                "Windows RDC history management is not available in this session.");
+        }
+
+        var title = conn.DisplayTitle;
+        var deleteResult = _historyManager.DeleteMatchingEntries(conn.OriginalEndpoint, conn.Port, title);
+
+        if (deleteResult.Outcome is RdcHistoryDeleteOutcome.Succeeded or RdcHistoryDeleteOutcome.NothingToDelete)
+        {
+            // Remove ONLY the selected profile and persist local discovery exclusion so the
+            // untouched Servers branch does not resurrect it on refresh, while leaving any
+            // other manually configured profiles for the same endpoint intact.
+            ConnectionManager.DeleteFromRdpDeck(_config, connectionId, forceDiscoveryExclusion: true);
+            SaveConfigSafe();
+            RebuildView();
+
+            var status = deleteResult.Outcome == RdcHistoryDeleteOutcome.Succeeded
+                ? $"Removed '{title}' from Windows RDC history and RDPDeck ({deleteResult.DeletedEntries.Count} MRU entry(ies) backed up and removed)."
+                : $"No matching Windows RDC MRU entries remained; removed '{title}' from RDPDeck.";
+            ShowStatus(status, StatusSeverity.Info);
+        }
+        else
+        {
+            var detail = string.IsNullOrWhiteSpace(deleteResult.ErrorDetail)
+                ? deleteResult.Message
+                : $"{deleteResult.Message} {deleteResult.ErrorDetail}";
+            ShowStatus(detail, deleteResult.Outcome == RdcHistoryDeleteOutcome.PartialFailure
+                ? StatusSeverity.Warning
+                : StatusSeverity.Error);
+        }
+
+        return deleteResult;
+    }
+
+    public IReadOnlyList<RdcHistoryBackupInfo> ListRdcHistoryBackups() =>
+        _backupStore?.ListBackups() ?? [];
+
+    public RdcHistoryRestoreResult RestoreRdcHistoryBackup(RdcHistoryBackupDocument backup)
+    {
+        ArgumentNullException.ThrowIfNull(backup);
+
+        if (_historyManager is null)
+        {
+            return new RdcHistoryRestoreResult(
+                0,
+                0,
+                [],
+                ["Windows RDC history manager is unavailable."],
+                "Could not restore Windows RDC history.");
+        }
+
+        var result = _historyManager.RestoreBackup(backup);
+        ShowStatus(
+            result.SummaryMessage,
+            result.HasErrors
+                ? StatusSeverity.Error
+                : (result.HasConflicts ? StatusSeverity.Warning : StatusSeverity.Info));
+        return result;
+    }
+
+    public void RestoreDeletedExclusion(string normalizedKey)
+    {
+        if (!ConnectionManager.RestoreDeletedExclusion(_config, normalizedKey, out _))
+        {
+            return;
+        }
+
+        // Re-enrich from current registry if still present (e.g., UsernameHint in Servers)
+        RunDiscovery(showIfUnchanged: false);
+        SaveConfigSafe();
+        RebuildView();
+        ShowStatus("Restored deleted connection in RDPDeck.", StatusSeverity.Info);
+    }
+
+    public void RestoreAllDeletedExclusions()
+    {
+        var count = ConnectionManager.RestoreAllDeletedExclusions(_config);
+        if (count == 0)
+        {
+            return;
+        }
+
+        RunDiscovery(showIfUnchanged: false);
+        SaveConfigSafe();
+        RebuildView();
+        ShowStatus($"Restored {count} deleted connection(s) in RDPDeck.", StatusSeverity.Info);
+    }
+
+    public void HideOrDeleteConnection(string connectionId)
+    {
+        var conn = _config.Connections.FirstOrDefault(c => string.Equals(c.Id, connectionId, StringComparison.Ordinal));
+        if (conn is null) return;
+
+        if (conn.Source == ConnectionSource.Discovered)
+        {
+            HideConnection(connectionId);
+        }
+        else
+        {
+            DeleteConnectionFromRdpDeck(connectionId);
+        }
     }
 
     public void RestoreHiddenConnection(string connectionId)
@@ -710,6 +880,12 @@ public sealed class MainViewModel : ObservableObject
             HiddenConnections.Add(hidden);
         }
 
+        DeletedExclusions.Clear();
+        foreach (var excluded in _config.DeletedDiscoveredExclusions.OrderByDescending(e => e.DeletedAtUtc))
+        {
+            DeletedExclusions.Add(excluded);
+        }
+
         var groupNames = _config.Groups.ToDictionary(g => g.Id, g => g.Name, StringComparer.Ordinal);
         var builtSections = ConnectionQueryService.BuildSections(_config, _searchQuery, _config.Preferences.SortBy);
 
@@ -738,6 +914,10 @@ public sealed class MainViewModel : ObservableObject
 
         OnPropertyChanged(nameof(HasHiddenConnections));
         OnPropertyChanged(nameof(HiddenCount));
+        OnPropertyChanged(nameof(HasDeletedExclusions));
+        OnPropertyChanged(nameof(DeletedExclusionCount));
+        OnPropertyChanged(nameof(HasHiddenOrExcludedConnections));
+        OnPropertyChanged(nameof(HiddenAndExcludedCount));
         OnPropertyChanged(nameof(VisibleConnectionCount));
         OnPropertyChanged(nameof(HasNoConnections));
         OnPropertyChanged(nameof(HasNoSearchMatches));

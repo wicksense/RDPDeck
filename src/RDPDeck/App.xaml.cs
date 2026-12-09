@@ -1,4 +1,5 @@
 using System.Windows;
+using RDPDeck.Core.History;
 using RDPDeck.Core.Storage;
 using RDPDeck.Services;
 using RDPDeck.ViewModels;
@@ -22,12 +23,20 @@ public partial class App : Application
         var launcher = new WindowsMstscLauncher();
         var startupManager = new WindowsStartupManager();
 
+        var mruStore = new WindowsRdcMruRegistryStore();
+        var backupStore = new RdcHistoryBackupStore();
+        var historyManager = new RdcHistoryManager(mruStore, backupStore);
+        var processInspector = new WindowsRdcProcessInspector();
+
         var viewModel = new MainViewModel(
             configStore,
             registryReader,
             launcher,
             startupManager,
-            pref => _themeManager.ApplyTheme(pref));
+            pref => _themeManager.ApplyTheme(pref),
+            historyManager,
+            backupStore,
+            processInspector);
 
         viewModel.Initialize();
 

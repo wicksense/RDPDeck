@@ -214,6 +214,32 @@ public sealed class ConfigPortabilityService
         }
         imported.Connections = validConnections;
 
+        // Validate deleted discovery exclusions
+        var validExclusions = new List<DeletedDiscoveredExclusion>();
+        var seenExclusions = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var exclusion in imported.DeletedDiscoveredExclusions)
+        {
+            if (string.IsNullOrWhiteSpace(exclusion.OriginalEndpoint))
+            {
+                continue;
+            }
+
+            var parsed = EndpointParser.TryParse(exclusion.OriginalEndpoint);
+            if (!parsed.IsValid || parsed.Endpoint is null)
+            {
+                warnings.Add("Skipped an invalid deleted connection exclusion during import.");
+                continue;
+            }
+
+            exclusion.NormalizedKey = parsed.Endpoint.NormalizedKey;
+            exclusion.OriginalEndpoint = parsed.Endpoint.OriginalEndpoint;
+            if (seenExclusions.Add(exclusion.NormalizedKey))
+            {
+                validExclusions.Add(exclusion);
+            }
+        }
+        imported.DeletedDiscoveredExclusions = validExclusions;
+
         // Always keep LaunchAtSignIn disabled when importing onto another computer
         imported.Preferences.LaunchAtSignIn = false;
 
@@ -270,7 +296,7 @@ public sealed class ConfigPortabilityService
             groupsAdded++;
         }
 
-        // 3. Merge hidden discovered keys
+        // 3. Merge hidden discovered keys and deleted exclusions
         var hiddenSet = new HashSet<string>(target.HiddenDiscoveredKeys, StringComparer.Ordinal);
         foreach (var hiddenKey in imported.HiddenDiscoveredKeys)
         {
@@ -278,6 +304,17 @@ public sealed class ConfigPortabilityService
             {
                 target.HiddenDiscoveredKeys.Add(hiddenKey);
                 hiddenAdded++;
+            }
+        }
+
+        var exclusionSet = new HashSet<string>(
+            target.DeletedDiscoveredExclusions.Select(e => e.NormalizedKey),
+            StringComparer.Ordinal);
+        foreach (var exclusion in imported.DeletedDiscoveredExclusions)
+        {
+            if (!string.IsNullOrWhiteSpace(exclusion.NormalizedKey) && exclusionSet.Add(exclusion.NormalizedKey))
+            {
+                target.DeletedDiscoveredExclusions.Add(exclusion.Clone());
             }
         }
 

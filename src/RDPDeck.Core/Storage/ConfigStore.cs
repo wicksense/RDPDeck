@@ -169,6 +169,7 @@ public sealed class ConfigStore
         config.Connections ??= [];
         config.CustomIcons ??= [];
         config.HiddenDiscoveredKeys ??= [];
+        config.DeletedDiscoveredExclusions ??= [];
 
         foreach (var conn in config.Connections)
         {

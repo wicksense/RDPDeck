@@ -14,7 +14,7 @@
 - **One-click native launch:** Click any connection tile or compact list row to immediately launch `%SystemRoot%\System32\mstsc.exe` with safe, shell-free arguments.
 - **Modern Windows 11 interface:** Light mode, Dark mode, and Windows System theme with native Fluent styling, high-DPI awareness, keyboard navigation, and accessible controls.
 - **Flexible views & organization:** Grid tiles (Small / Medium / Large) and Compact List views, Favorites, Recently Launched, user-defined Groups (create, rename, reorder, delete), custom ordering, search across name/endpoint/description/username/group, and sorting by custom order, name, or recently launched.
-- **Connection management:** Add manual connections (IPv4, IPv6, hostnames, FQDNs, custom ports), edit friendly names and descriptions, maintain multiple distinct profiles for the same endpoint, duplicate connections, hide/restore discovered connections without modifying Windows registry history, and choose built-in or portable custom icons.
+- **Connection management:** Add manual connections (IPv4, IPv6, hostnames, FQDNs, custom ports), edit friendly names and descriptions, maintain multiple distinct profiles for the same endpoint, duplicate connections, hide connections, delete local connections (with persistent auto-discovery exclusions and independent local restoration), explicitly remove matching entries from Windows RDC MRU history with automatic local backups and conflict-safe restoration, and choose built-in or portable custom icons.
 - **Optional per-connection RDC settings:** Configure full-screen (`/f`), multi-monitor (`/multimon`), custom resolution (`/w:` / `/h:`), administrative session (`/admin`), username hint, RD Gateway, or an associated `.rdp` file, plus safe `.rdp` file importing with transparent security and unsupported-setting reporting.
 - **Portable configuration:** Versioned human-readable JSON stored in `%LOCALAPPDATA%\RDPDeck\config.json` with atomic writes, corruption backup recovery, and portable Export / Import (Merge or Replace) across Windows x64 and ARM64 machines.
 - **Optional desktop conveniences:** Minimize after launch, remember window bounds, minimize to system tray (zero WinForms dependencies), and opt-in launch at Windows sign-in (disabled by default).
@@ -102,7 +102,7 @@ RDPDeck stores its local configuration in:
   - **Import & Replace** validates the entire import first and requires explicit confirmation before replacing active configuration.
   - **No passwords, credential blobs, or authentication secrets are ever stored or exported.**
 
-## Automatic RDC History Discovery
+## Automatic RDC History Discovery & Management
 
 On startup (when enabled) and whenever you click **Refresh** (`F5`), RDPDeck reads the following current-user Windows Registry locations strictly **read-only**:
 
@@ -113,8 +113,10 @@ Key behaviors:
 - Deduplicates equivalent entries (such as case differences, default port `3389`, and equivalent IPv6 textual forms) **without performing DNS lookups**.
 - Preserves original endpoint strings and keeps distinct hostnames, distinct ports, and multiple manually configured profiles separate.
 - Preserves all user-customized metadata (friendly names, groups, favorites, descriptions, icons, custom ordering, RDC options) across refreshes.
-- Hidden discovered connections stay hidden and never reappear on refresh unless explicitly restored.
-- **Never modifies or deletes any Windows RDC registry entries.**
+- **Hide from RDPDeck:** Hides a connection locally while preserving its metadata in RDPDeck; Windows RDC history is never modified.
+- **Delete from RDPDeck:** Removes the local profile and records a persistent local exclusion for discovered connections so they do not reappear on refresh or restart; Windows RDC history is never modified. Locally deleted discovered connections can be restored later from **Hidden & Deleted Connections** independently of Windows RDC history.
+- **Remove from Windows RDC History:** Enabled only when exact matching `MRU*` entries exist under `HKEY_CURRENT_USER\Software\Microsoft\Terminal Server Client\Default`. After explicit user confirmation (warning if `mstsc.exe` is currently open), RDPDeck writes a local backup under `%LOCALAPPDATA%\RDPDeck\Backups\RdcHistory\` (excluded from portable config exports), re-validates and deletes only matching `MRU*` values without renumbering remaining entries or touching `Servers`, verifies the resulting registry state, removes only the selected RDPDeck profile, and records a persistent local exclusion.
+- **Restore Windows RDC History:** Available in **Settings → Windows RDC History & Recovery** to restore backed-up `MRU*` entries without ever overwriting unrelated existing MRU values; conflicts and errors are reported explicitly.
 
 ## How Native RDC Handles Saved Credentials
 

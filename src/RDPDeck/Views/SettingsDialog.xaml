@@ -160,6 +160,39 @@
                     </StackPanel>
                 </Border>
 
+                <!-- Windows RDC History & Local Recovery -->
+                <Border Style="{StaticResource SettingsCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="Windows RDC History &amp; Recovery"
+                                   FontSize="14.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                   Margin="0,0,0,6" />
+                        <TextBlock Text="Before removing any entry from Windows Remote Desktop Connection history, RDPDeck writes a local backup containing only the affected MRU values. Backups remain strictly local and are excluded from configuration exports."
+                                   FontSize="12"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,12" />
+
+                        <WrapPanel Margin="0,0,0,10">
+                            <Button Content="Restore Windows RDC History..."
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Click="OnRestoreRdcHistoryClick"
+                                    Margin="0,0,8,8" />
+                            <Button Content="Hidden &amp; Deleted Connections..."
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Click="OnManageHiddenAndDeletedClick"
+                                    Margin="0,0,8,8" />
+                        </WrapPanel>
+
+                        <TextBlock x:Name="BackupPathText"
+                                   FontSize="11.5"
+                                   FontFamily="Cascadia Mono, Consolas, monospace"
+                                   Foreground="{DynamicResource TextMutedBrush}"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+
                 <!-- Security & Privacy Note -->
                 <Border Style="{StaticResource SettingsCardStyle}" Margin="0">
                     <StackPanel>
@@ -168,7 +201,7 @@
                                    FontWeight="SemiBold"
                                    Foreground="{DynamicResource TextPrimaryBrush}"
                                    Margin="0,0,0,6" />
-                        <TextBlock Text="RDPDeck is strictly a local launcher for Microsoft's built-in Remote Desktop Connection (mstsc.exe). It makes zero network requests, never stores or reads RDP passwords, never modifies Windows RDC registry history, and delegates all authentication, certificate verification, and saved credentials entirely to Windows."
+                        <TextBlock Text="RDPDeck is strictly a local launcher for Microsoft's built-in Remote Desktop Connection (mstsc.exe). It makes zero network requests, never stores or reads RDP passwords, never modifies the Windows RDC Servers branch, and only modifies individual MRU values under Default when explicitly confirmed by you (always preceded by a local backup)."
                                    FontSize="12"
                                    Foreground="{DynamicResource TextSecondaryBrush}"
                                    TextWrapping="Wrap" />

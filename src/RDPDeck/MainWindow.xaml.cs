@@ -286,6 +286,19 @@ public partial class MainWindow : Window
             return;
         }
 
+        var removeWinHistoryItem = menu.Items
+            .OfType<MenuItem>()
+            .FirstOrDefault(m => string.Equals(m.Tag as string, "RemoveWindowsHistoryItem", StringComparison.Ordinal));
+
+        if (removeWinHistoryItem is not null)
+        {
+            var matchingMru = _viewModel.FindMatchingWindowsMruEntries(tile.Profile);
+            removeWinHistoryItem.IsEnabled = matchingMru.Count > 0;
+            removeWinHistoryItem.ToolTip = matchingMru.Count > 0
+                ? $"Removes {matchingMru.Count} matching MRU entry(ies) from Windows Remote Desktop Connection history and removes this connection from RDPDeck."
+                : "No matching entries currently exist in Windows Remote Desktop Connection MRU history.";
+        }
+
         var moveRoot = menu.Items
             .OfType<MenuItem>()
             .FirstOrDefault(m => string.Equals(m.Tag as string, "MoveToGroupRoot", StringComparison.Ordinal));
@@ -375,28 +388,88 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnContextRemoveOrHideClick(object sender, RoutedEventArgs e)
+    private void OnContextHideClick(object sender, RoutedEventArgs e)
+    {
+        if (GetTileFromMenuItem(sender) is { } tile)
+        {
+            _viewModel.HideConnection(tile.Id);
+        }
+    }
+
+    private void OnContextDeleteClick(object sender, RoutedEventArgs e)
     {
         if (GetTileFromMenuItem(sender) is not { } tile)
         {
             return;
         }
 
-        if (!tile.IsDiscovered)
-        {
-            var confirm = MessageBox.Show(
-                this,
-                $"Delete '{tile.FriendlyName}' from RDPDeck?\n\nThis will not modify Windows Remote Desktop history or saved credentials.",
-                "Delete Connection",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Question);
+        var message = tile.IsDiscovered
+            ? $"Delete '{tile.FriendlyName}' ({tile.OriginalEndpoint}) from RDPDeck?\n\nThis removes the profile from RDPDeck and prevents it from reappearing automatically on refresh. Windows Remote Desktop history and saved credentials will not be modified."
+            : $"Delete '{tile.FriendlyName}' ({tile.OriginalEndpoint}) from RDPDeck?\n\nWindows Remote Desktop history and saved credentials will not be modified.";
 
-            if (confirm != MessageBoxResult.Yes)
-            {
-                return;
-            }
+        var confirm = MessageBox.Show(
+            this,
+            message,
+            "Delete from RDPDeck",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question,
+            MessageBoxResult.No);
+
+        if (confirm != MessageBoxResult.Yes)
+        {
+            return;
         }
 
-        _viewModel.HideOrDeleteConnection(tile.Id);
+        _viewModel.DeleteConnectionFromRdpDeck(tile.Id);
+    }
+
+    private void OnContextRemoveWindowsHistoryClick(object sender, RoutedEventArgs e)
+    {
+        if (GetTileFromMenuItem(sender) is not { } tile)
+        {
+            return;
+        }
+
+        // Re-check live registry immediately before displaying confirmation
+        var matchingEntries = _viewModel.FindMatchingWindowsMruEntries(tile.Profile);
+        if (matchingEntries.Count == 0)
+        {
+            _viewModel.ShowStatus(
+                $"No matching Windows RDC MRU entries exist for '{tile.OriginalEndpoint}'.",
+                StatusSeverity.Info);
+            return;
+        }
+
+        var isMstscOpen = _viewModel.IsMstscCurrentlyRunning();
+        var confirmDialog = new ConfirmRemoveRdcHistoryDialog(
+            tile.FriendlyName,
+            tile.OriginalEndpoint,
+            matchingEntries,
+            isMstscOpen,
+            _themeManager)
+        {
+            Owner = this
+        };
+
+        if (confirmDialog.ShowDialog() != true)
+        {
+            return;
+        }
+
+        var result = _viewModel.RemoveFromWindowsRdcHistory(tile.Id);
+        if (!result.Succeeded && result.Outcome != Core.History.RdcHistoryDeleteOutcome.NothingToDelete)
+        {
+            var detail = string.IsNullOrWhiteSpace(result.ErrorDetail)
+                ? result.Message
+                : $"{result.Message}\n\nDetails: {result.ErrorDetail}";
+            MessageBox.Show(
+                this,
+                detail,
+                "Windows RDC History Removal",
+                MessageBoxButton.OK,
+                result.Outcome == Core.History.RdcHistoryDeleteOutcome.PartialFailure
+                    ? MessageBoxImage.Warning
+                    : MessageBoxImage.Error);
+        }
     }
 }

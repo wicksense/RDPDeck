@@ -40,6 +40,7 @@ public partial class SettingsDialog : Window
         LaunchAtSignInCheck.IsChecked = prefs.LaunchAtSignIn;
 
         ConfigPathText.Text = $"Config folder: {_viewModel.ConfigDirectory}";
+        BackupPathText.Text = $"Local MRU backups folder: {_viewModel.RdcHistoryBackupDirectory}";
     }
 
     private void OnSaveClick(object sender, RoutedEventArgs e)
@@ -167,6 +168,24 @@ public partial class SettingsDialog : Window
 
         _viewModel.ApplyConfigurationReplace(validated.Config);
         LoadFromPreferences();
+    }
+
+    private void OnRestoreRdcHistoryClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new RestoreRdcHistoryDialog(_viewModel, _themeManager)
+        {
+            Owner = this
+        };
+        dialog.ShowDialog();
+    }
+
+    private void OnManageHiddenAndDeletedClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new HiddenConnectionsDialog(_viewModel, _themeManager)
+        {
+            Owner = this
+        };
+        dialog.ShowDialog();
     }
 
     private void OnRestoreDefaultsClick(object sender, RoutedEventArgs e)
