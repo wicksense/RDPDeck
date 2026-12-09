@@ -326,9 +326,20 @@ try {
                     $rec = $view.Fetch()
                     if ($null -eq $rec) { break }
                     try {
-                        $vals = New-Object object[] $rec.FieldCount
-                        for ($i = 1; $i -le $rec.FieldCount; $i++) {
-                            $vals[$i - 1] = $rec.StringData($i)
+                        $fieldCount = [int]$rec.GetType().InvokeMember(
+                            "FieldCount",
+                            [System.Reflection.BindingFlags]::GetProperty,
+                            $null,
+                            $rec,
+                            $null)
+                        $vals = New-Object object[] $fieldCount
+                        for ($i = 1; $i -le $fieldCount; $i++) {
+                            $vals[$i - 1] = [string]$rec.GetType().InvokeMember(
+                                "StringData",
+                                [System.Reflection.BindingFlags]::GetProperty,
+                                $null,
+                                $rec,
+                                @([int]$i))
                         }
                         $rows.Add($vals)
                     }
