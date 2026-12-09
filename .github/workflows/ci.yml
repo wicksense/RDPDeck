@@ -81,7 +81,7 @@ jobs:
         shell: pwsh
         run: |
           dotnet test tests/RDPDeck.Core.Tests/RDPDeck.Core.Tests.csproj -c Release --no-build --verbosity normal
-          dotnet test tests/RDPDeck.Windows.Tests/RDPDeck.Windows.Tests.csproj -c Release --no-build --verbosity normal
+          dotnet test tests/RDPDeck.Windows.Tests/RDPDeck.Windows.Tests.csproj -c Release --no-build --logger "console;verbosity=detailed"
 
       - name: Package win-x64 portable ZIPs and verify PE architectures
         shell: pwsh
@@ -138,7 +138,7 @@ jobs:
         shell: pwsh
         run: |
           dotnet test tests/RDPDeck.Core.Tests/RDPDeck.Core.Tests.csproj -c Release --no-build --verbosity normal
-          dotnet test tests/RDPDeck.Windows.Tests/RDPDeck.Windows.Tests.csproj -c Release --no-build --verbosity normal
+          dotnet test tests/RDPDeck.Windows.Tests/RDPDeck.Windows.Tests.csproj -c Release --no-build --logger "console;verbosity=detailed"
 
       - name: Package win-arm64 portable ZIPs and verify PE architectures
         shell: pwsh
