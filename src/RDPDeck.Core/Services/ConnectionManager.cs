@@ -1,6 +1,7 @@
 using RDPDeck.Core.Discovery;
 using RDPDeck.Core.Icons;
 using RDPDeck.Core.Models;
+using RDPDeck.Core.Storage;
 using RDPDeck.Core.Validation;
 
 namespace RDPDeck.Core.Services;
@@ -28,6 +29,11 @@ public sealed class ConnectionManager
     {
         created = null;
         ArgumentNullException.ThrowIfNull(config);
+
+        if (config.Connections.Count >= ConfigValidator.MaxConnections)
+        {
+            return OperationResult.Fail($"Cannot add connection: maximum limit of {ConfigValidator.MaxConnections} connections reached.");
+        }
 
         var parsed = EndpointParser.TryParse(rawEndpoint, explicitPort);
         if (!parsed.IsValid || parsed.Endpoint is null)
@@ -121,6 +127,11 @@ public sealed class ConnectionManager
     {
         ArgumentNullException.ThrowIfNull(config);
 
+        if (config.Connections.Count >= ConfigValidator.MaxConnections)
+        {
+            return null;
+        }
+
         var original = FindUniqueConnectionById(config, connectionId, out _);
         if (original is null)
         {
@@ -164,15 +175,29 @@ public sealed class ConnectionManager
         }
 
         var conn = config.Connections[index];
-        conn.IsHidden = true;
-        if (conn.Source == ConnectionSource.Discovered && !string.IsNullOrWhiteSpace(conn.DiscoveredKey))
+        string? authHiddenKey = null;
+        if (conn.Source == ConnectionSource.Discovered)
         {
-            if (!config.HiddenDiscoveredKeys.Contains(conn.DiscoveredKey, StringComparer.Ordinal))
+            var parsed = EndpointParser.TryParse(conn.OriginalEndpoint, conn.Port);
+            if (parsed.IsValid && parsed.Endpoint is not null)
             {
-                config.HiddenDiscoveredKeys.Add(conn.DiscoveredKey);
+                authHiddenKey = parsed.Endpoint.NormalizedKey;
+                conn.DiscoveredKey = authHiddenKey;
             }
         }
 
+        if (!string.IsNullOrWhiteSpace(authHiddenKey)
+            && !config.HiddenDiscoveredKeys.Contains(authHiddenKey, StringComparer.Ordinal))
+        {
+            if (config.HiddenDiscoveredKeys.Count >= ConfigValidator.MaxHiddenKeys)
+            {
+                return false;
+            }
+
+            config.HiddenDiscoveredKeys.Add(authHiddenKey);
+        }
+
+        conn.IsHidden = true;
         return true;
     }
 
@@ -187,9 +212,13 @@ public sealed class ConnectionManager
         }
 
         conn.IsHidden = false;
-        if (!string.IsNullOrWhiteSpace(conn.DiscoveredKey))
+        var parsed = EndpointParser.TryParse(conn.OriginalEndpoint, conn.Port);
+        var authKey = parsed.IsValid && parsed.Endpoint is not null
+            ? parsed.Endpoint.NormalizedKey
+            : null;
+        if (!string.IsNullOrWhiteSpace(authKey))
         {
-            config.HiddenDiscoveredKeys.RemoveAll(k => string.Equals(k, conn.DiscoveredKey, StringComparison.Ordinal));
+            config.HiddenDiscoveredKeys.RemoveAll(k => string.Equals(k, authKey, StringComparison.Ordinal));
         }
 
         return true;
@@ -224,27 +253,34 @@ public sealed class ConnectionManager
 
         var conn = config.Connections[index];
 
+        // FU-005: Always derive discovery exclusion key strictly from the authoritative parsed endpoint,
+        // never trusting a supplied/stale DiscoveredKey that could point to an unrelated endpoint!
+        string? exclusionKey = null;
+        string? effectiveEndpoint = null;
+        if (conn.Source == ConnectionSource.Discovered || forceDiscoveryExclusion)
+        {
+            var parsed = EndpointParser.TryParse(conn.OriginalEndpoint, conn.Port);
+            if (parsed.IsValid && parsed.Endpoint is not null)
+            {
+                exclusionKey = parsed.Endpoint.NormalizedKey;
+                effectiveEndpoint = parsed.Endpoint.EffectiveEndpoint;
+
+                var alreadyExcluded = config.DeletedDiscoveredExclusions.Any(e =>
+                    string.Equals(e.NormalizedKey, exclusionKey, StringComparison.Ordinal));
+                if (!alreadyExcluded && config.DeletedDiscoveredExclusions.Count >= ConfigValidator.MaxDeletedExclusions)
+                {
+                    return false;
+                }
+            }
+        }
+
         // Remove ONLY the exact selected connection profile instance; never remove other manual profiles
         // that happen to reference the same endpoint.
         config.Connections.RemoveAt(index);
 
-        if (conn.Source == ConnectionSource.Discovered || forceDiscoveryExclusion)
+        if (!string.IsNullOrWhiteSpace(exclusionKey) && !string.IsNullOrWhiteSpace(effectiveEndpoint))
         {
-            var parsed = EndpointParser.TryParse(conn.OriginalEndpoint, conn.Port);
-            var normalizedKey = conn.DiscoveredKey;
-            var effectiveEndpoint = parsed.IsValid && parsed.Endpoint is not null
-                ? parsed.Endpoint.EffectiveEndpoint
-                : conn.EffectiveEndpoint;
-
-            if (string.IsNullOrWhiteSpace(normalizedKey) && parsed.IsValid && parsed.Endpoint is not null)
-            {
-                normalizedKey = parsed.Endpoint.NormalizedKey;
-            }
-
-            if (!string.IsNullOrWhiteSpace(normalizedKey))
-            {
-                AddOrUpdateDeletedExclusion(config, normalizedKey, effectiveEndpoint, conn.DisplayTitle, utcNow);
-            }
+            AddOrUpdateDeletedExclusion(config, exclusionKey, effectiveEndpoint, conn.DisplayTitle, utcNow);
         }
 
         return true;
@@ -263,24 +299,44 @@ public sealed class ConnectionManager
             return;
         }
 
-        config.HiddenDiscoveredKeys.RemoveAll(k => string.Equals(k, normalizedKey, StringComparison.Ordinal));
+        // FU-005: Derive authoritative normalized key from parsed endpoint; refuse conflicting key metadata
+        var parsed = EndpointParser.TryParse(originalEndpoint);
+        if (!parsed.IsValid || parsed.Endpoint is null)
+        {
+            return;
+        }
+
+        if (!string.Equals(normalizedKey.Trim(), parsed.Endpoint.NormalizedKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var authKey = parsed.Endpoint.NormalizedKey;
+        var authEndpoint = parsed.Endpoint.EffectiveEndpoint;
+
+        config.HiddenDiscoveredKeys.RemoveAll(k => string.Equals(k, authKey, StringComparison.Ordinal));
 
         var existing = config.DeletedDiscoveredExclusions.FirstOrDefault(e =>
-            string.Equals(e.NormalizedKey, normalizedKey, StringComparison.Ordinal));
+            string.Equals(e.NormalizedKey, authKey, StringComparison.Ordinal));
 
         if (existing is null)
         {
+            if (config.DeletedDiscoveredExclusions.Count >= ConfigValidator.MaxDeletedExclusions)
+            {
+                return;
+            }
+
             config.DeletedDiscoveredExclusions.Add(new DeletedDiscoveredExclusion
             {
-                NormalizedKey = normalizedKey,
-                OriginalEndpoint = originalEndpoint,
+                NormalizedKey = authKey,
+                OriginalEndpoint = authEndpoint,
                 FriendlyName = friendlyName,
                 DeletedAtUtc = utcNow ?? DateTimeOffset.UtcNow
             });
         }
         else
         {
-            existing.OriginalEndpoint = originalEndpoint;
+            existing.OriginalEndpoint = authEndpoint;
             existing.FriendlyName = friendlyName;
             existing.DeletedAtUtc = utcNow ?? DateTimeOffset.UtcNow;
         }
@@ -301,24 +357,35 @@ public sealed class ConnectionManager
             return false;
         }
 
-        config.DeletedDiscoveredExclusions.Remove(exclusion);
-
         // If an existing discovered profile already matches, simply ensure it is visible
         var existing = config.Connections.FirstOrDefault(c =>
-            c.Source == ConnectionSource.Discovered
-            && string.Equals(c.DiscoveredKey, normalizedKey, StringComparison.Ordinal));
+        {
+            if (c.Source != ConnectionSource.Discovered) return false;
+            var parsedConn = EndpointParser.TryParse(c.OriginalEndpoint, c.Port);
+            return parsedConn.IsValid && parsedConn.Endpoint is not null
+                && string.Equals(parsedConn.Endpoint.NormalizedKey, normalizedKey, StringComparison.Ordinal);
+        });
 
         if (existing is not null)
         {
+            config.DeletedDiscoveredExclusions.Remove(exclusion);
             existing.IsHidden = false;
+            existing.DiscoveredKey = normalizedKey;
             restoredProfile = existing;
             return true;
         }
 
-        // Recreate the local connection independently of Windows RDC history
+        // Recreate the local connection independently of Windows RDC history (respecting MaxConnections)
         var parsed = EndpointParser.TryParse(exclusion.OriginalEndpoint);
         if (parsed.IsValid && parsed.Endpoint is not null)
         {
+            if (config.Connections.Count >= ConfigValidator.MaxConnections)
+            {
+                return false;
+            }
+
+            config.DeletedDiscoveredExclusions.Remove(exclusion);
+
             var nextSortOrder = config.Connections.Count == 0
                 ? 0
                 : config.Connections.Max(c => c.SortOrder) + 1;
@@ -333,14 +400,16 @@ public sealed class ConnectionManager
                 Host = parsed.Endpoint.Host,
                 Port = parsed.Endpoint.Port,
                 Source = ConnectionSource.Discovered,
-                DiscoveredKey = normalizedKey,
+                DiscoveredKey = parsed.Endpoint.NormalizedKey,
                 IconKey = BuiltInIcons.DefaultIconKey,
                 SortOrder = nextSortOrder
             };
 
             config.Connections.Add(restoredProfile);
+            return true;
         }
 
+        config.DeletedDiscoveredExclusions.Remove(exclusion);
         return true;
     }
 
@@ -417,6 +486,11 @@ public sealed class ConnectionManager
     {
         created = null;
         ArgumentNullException.ThrowIfNull(config);
+
+        if (config.Groups.Count >= ConfigValidator.MaxGroups)
+        {
+            return OperationResult.Fail($"Cannot create group: maximum limit of {ConfigValidator.MaxGroups} groups reached.");
+        }
 
         var trimmed = name?.Trim();
         if (string.IsNullOrWhiteSpace(trimmed))
@@ -523,6 +597,11 @@ public sealed class ConnectionManager
         asset = null;
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(imageBytes);
+
+        if (config.CustomIcons.Count >= ConfigValidator.MaxCustomIcons)
+        {
+            return OperationResult.Fail($"Cannot add custom icon: maximum limit of {ConfigValidator.MaxCustomIcons} custom icons reached.");
+        }
 
         var check = EndpointParser.ValidateCustomIconBytes(imageBytes);
         if (!check.IsValid)

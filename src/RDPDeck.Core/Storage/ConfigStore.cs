@@ -92,15 +92,50 @@ public sealed class ConfigStore
         }
     }
 
+    /// <summary>
+    /// Validates the full configuration object graph and serialized UTF-8 byte size before
+    /// persisting or accepting a merge/mutation (FU-003). Guarantees that every successfully
+    /// saved configuration remains readable through ConfigStore.Load().
+    /// </summary>
+    public static (bool IsValid, string? SerializedJson, string? ErrorMessage) ValidateAndSerializeForSave(RdpDeckConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+
+        var candidate = config.Clone();
+        candidate.SchemaVersion = RdpDeckConfig.CurrentSchemaVersion;
+        candidate.ExportedAtUtc = null;
+
+        var validation = ConfigValidator.ValidateAndNormalize(candidate, isPortableImport: false);
+        if (!validation.IsValid)
+        {
+            return (false, null, validation.ErrorMessage ?? "Configuration failed validation.");
+        }
+
+        var json = JsonSerializer.Serialize(candidate, JsonOptions);
+        if (Encoding.UTF8.GetByteCount(json) > ConfigValidator.MaxConfigBytes)
+        {
+            return (false, null, $"Configuration exceeds maximum allowed file size ({ConfigValidator.MaxConfigBytes / (1024 * 1024)} MB).");
+        }
+
+        return (true, json, null);
+    }
+
     public void Save(RdpDeckConfig config)
     {
         ArgumentNullException.ThrowIfNull(config);
+
+        // FU-003: Validate complete configuration and serialized byte limit BEFORE touching disk.
+        var (isValid, json, validationError) = ValidateAndSerializeForSave(config);
+        if (!isValid || json is null)
+        {
+            throw new InvalidOperationException(validationError ?? "Configuration failed validation before saving.");
+        }
+
         Directory.CreateDirectory(ConfigDirectory);
 
         config.SchemaVersion = RdpDeckConfig.CurrentSchemaVersion;
         config.ExportedAtUtc = null;
 
-        var json = JsonSerializer.Serialize(config, JsonOptions);
         var tempFile = Path.Combine(ConfigDirectory, $"{DefaultConfigFileName}.tmp.{Guid.NewGuid():N}");
         var backupFile = Path.Combine(ConfigDirectory, $"{DefaultConfigFileName}.bak");
 

@@ -514,12 +514,19 @@ public static class EndpointParser
                     return CustomIconValidationResult.Failure($"ICO contains invalid PNG frame: {embeddedPng.ErrorMessage}");
                 }
 
-                width = (uint)embeddedPng.Width;
-                height = (uint)embeddedPng.Height;
+                if ((uint)embeddedPng.Width != width || (uint)embeddedPng.Height != height)
+                {
+                    return CustomIconValidationResult.Failure(
+                        $"ICO directory dimensions ({width}x{height}) do not match embedded PNG frame dimensions ({embeddedPng.Width}x{embeddedPng.Height}).");
+                }
             }
-            else if (!AreIconDimensionsValid(width, height, out var dimError))
+            else
             {
-                return CustomIconValidationResult.Failure(dimError!);
+                var embeddedDib = ValidateIcoDibPayload(payload, width, height);
+                if (!embeddedDib.IsValid)
+                {
+                    return CustomIconValidationResult.Failure($"ICO contains invalid DIB frame: {embeddedDib.ErrorMessage}");
+                }
             }
 
             if (width >= (uint)bestWidth && height >= (uint)bestHeight)
@@ -530,6 +537,105 @@ public static class EndpointParser
         }
 
         return new CustomIconValidationResult(true, "image/x-icon", bestWidth, bestHeight, null);
+    }
+
+    private static CustomIconValidationResult ValidateIcoDibPayload(ReadOnlySpan<byte> payload, uint dirWidth, uint dirHeight)
+    {
+        if (payload.Length < 12)
+        {
+            return CustomIconValidationResult.Failure("DIB frame header is truncated.");
+        }
+
+        var dibHeaderSize = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(0, 4));
+        uint dibWidth;
+        uint dibTotalHeight;
+        ushort planes;
+        ushort bitCount;
+        uint compression;
+
+        if (dibHeaderSize == 12)
+        {
+            // BITMAPCOREHEADER
+            dibWidth = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(4, 2));
+            dibTotalHeight = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(6, 2));
+            planes = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(8, 2));
+            bitCount = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(10, 2));
+            compression = 0;
+        }
+        else if (dibHeaderSize is 40 or 52 or 56 or 108 or 124)
+        {
+            // BITMAPINFOHEADER and standard Windows DIB extensions
+            if (payload.Length < (int)dibHeaderSize)
+            {
+                return CustomIconValidationResult.Failure("DIB frame header exceeds payload length.");
+            }
+
+            var rawWidth = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(4, 4));
+            var rawHeight = BinaryPrimitives.ReadInt32LittleEndian(payload.Slice(8, 4));
+            if (rawWidth <= 0 || rawHeight <= 0 || rawHeight == int.MinValue)
+            {
+                return CustomIconValidationResult.Failure("DIB frame contains invalid image dimensions.");
+            }
+
+            dibWidth = (uint)rawWidth;
+            dibTotalHeight = (uint)rawHeight;
+            planes = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(12, 2));
+            bitCount = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(14, 2));
+            compression = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(16, 4));
+        }
+        else
+        {
+            return CustomIconValidationResult.Failure($"Unsupported DIB header size ({dibHeaderSize}).");
+        }
+
+        if (planes != 1)
+        {
+            return CustomIconValidationResult.Failure("DIB frame has invalid color plane count.");
+        }
+
+        if (bitCount is not (1 or 4 or 8 or 16 or 24 or 32))
+        {
+            return CustomIconValidationResult.Failure($"DIB frame has unsupported bit depth ({bitCount}).");
+        }
+
+        if (compression is not (0 or 3))
+        {
+            return CustomIconValidationResult.Failure($"DIB frame uses unsupported compression ({compression}).");
+        }
+
+        // In ICO DIB frames, biHeight stores double the icon height (XOR image + AND mask).
+        if (dibTotalHeight == 0 || (dibTotalHeight % 2) != 0)
+        {
+            return CustomIconValidationResult.Failure("DIB frame height must be a positive even integer (XOR + AND mask).");
+        }
+
+        var frameHeight = dibTotalHeight / 2;
+
+        if (!AreIconDimensionsValid(dibWidth, frameHeight, out var frameDimError))
+        {
+            return CustomIconValidationResult.Failure(frameDimError!);
+        }
+
+        if (!AreIconDimensionsValid(dibWidth, dibTotalHeight, out var totalDimError))
+        {
+            return CustomIconValidationResult.Failure(totalDimError!);
+        }
+
+        if (dibWidth != dirWidth || frameHeight != dirHeight)
+        {
+            return CustomIconValidationResult.Failure(
+                $"ICO directory dimensions ({dirWidth}x{dirHeight}) do not match inner DIB dimensions ({dibWidth}x{frameHeight}).");
+        }
+
+        // Verify payload has at least enough bytes for the DIB header + XOR pixel bitmap
+        var xorRowStride = (((ulong)dibWidth * bitCount + 31UL) / 32UL) * 4UL;
+        var minRequiredBytes = (ulong)dibHeaderSize + (xorRowStride * frameHeight);
+        if ((ulong)payload.Length < minRequiredBytes)
+        {
+            return CustomIconValidationResult.Failure("DIB frame payload is truncated relative to its declared dimensions.");
+        }
+
+        return new CustomIconValidationResult(true, "image/x-icon", (int)dibWidth, (int)frameHeight, null);
     }
 
     private static CustomIconValidationResult ValidateBmpHeader(ReadOnlySpan<byte> bytes)

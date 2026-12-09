@@ -365,10 +365,21 @@ public static class ConfigValidator
                 conn.Description = conn.Description[..MaxDescriptionLength];
             }
 
-            if (conn.Source == ConnectionSource.Discovered && string.IsNullOrWhiteSpace(conn.DiscoveredKey))
+            // FU-005: Discovery identity consistency — reject any supplied DiscoveredKey that
+            // contradicts the authoritative parsed endpoint, and always derive DiscoveredKey from it.
+            if (!string.IsNullOrWhiteSpace(conn.DiscoveredKey))
             {
-                conn.DiscoveredKey = parsed.Endpoint.NormalizedKey;
+                var trimmedKey = conn.DiscoveredKey.Trim();
+                if (!string.Equals(trimmedKey, parsed.Endpoint.NormalizedKey, StringComparison.Ordinal))
+                {
+                    return ConfigValidationResult.Failure(
+                        $"Connection '{conn.Id}' has a discovery key ('{conn.DiscoveredKey}') that conflicts with its parsed endpoint ('{parsed.Endpoint.NormalizedKey}').");
+                }
             }
+
+            conn.DiscoveredKey = conn.Source == ConnectionSource.Discovered
+                ? parsed.Endpoint.NormalizedKey
+                : null;
 
             if (!string.IsNullOrWhiteSpace(conn.GroupId) && !validGroupIds.Contains(conn.GroupId))
             {
@@ -445,8 +456,16 @@ public static class ConfigValidator
                     $"Configuration contains an invalid deleted connection exclusion endpoint: {parsed.ErrorMessage}");
             }
 
+            // FU-005: Reject deletion exclusions whose supplied NormalizedKey contradicts OriginalEndpoint
+            if (!string.IsNullOrWhiteSpace(exclusion.NormalizedKey)
+                && !string.Equals(exclusion.NormalizedKey.Trim(), parsed.Endpoint.NormalizedKey, StringComparison.Ordinal))
+            {
+                return ConfigValidationResult.Failure(
+                    $"Configuration contains a deleted connection exclusion whose normalized key ('{exclusion.NormalizedKey}') conflicts with its endpoint ('{parsed.Endpoint.NormalizedKey}').");
+            }
+
             exclusion.NormalizedKey = parsed.Endpoint.NormalizedKey;
-            exclusion.OriginalEndpoint = parsed.Endpoint.OriginalEndpoint;
+            exclusion.OriginalEndpoint = parsed.Endpoint.EffectiveEndpoint;
             if (exclusion.FriendlyName is not null && exclusion.FriendlyName.Length > MaxFriendlyNameLength)
             {
                 exclusion.FriendlyName = exclusion.FriendlyName[..MaxFriendlyNameLength];

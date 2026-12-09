@@ -92,8 +92,29 @@ public sealed class ConfigPortabilityService
 
     public ConfigMergeSummary MergeInto(RdpDeckConfig target, RdpDeckConfig imported)
     {
+        if (!TryMergeInto(target, imported, out var summary, out var error))
+        {
+            throw new InvalidOperationException(error ?? "Merged configuration exceeds validation limits.");
+        }
+
+        return summary;
+    }
+
+    /// <summary>
+    /// Merges <paramref name="imported"/> into a cloned copy of <paramref name="target"/> and validates
+    /// the complete resulting configuration (including collection caps and serialized size) before
+    /// committing any changes back into <paramref name="target"/> (FU-003).
+    /// </summary>
+    public bool TryMergeInto(
+        RdpDeckConfig target,
+        RdpDeckConfig imported,
+        out ConfigMergeSummary summary,
+        out string? errorMessage)
+    {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(imported);
+
+        var candidate = target.Clone();
 
         var groupsAdded = 0;
         var connectionsAdded = 0;
@@ -102,30 +123,30 @@ public sealed class ConfigPortabilityService
         var hiddenAdded = 0;
 
         // 1. Merge custom icons by ID
-        var targetIconIds = new HashSet<string>(target.CustomIcons.Select(i => i.Id), StringComparer.Ordinal);
+        var targetIconIds = new HashSet<string>(candidate.CustomIcons.Select(i => i.Id), StringComparer.Ordinal);
         foreach (var icon in imported.CustomIcons)
         {
             if (targetIconIds.Add(icon.Id))
             {
-                target.CustomIcons.Add(icon.Clone());
+                candidate.CustomIcons.Add(icon.Clone());
                 iconsAdded++;
             }
         }
 
         // 2. Merge groups by ID or case-insensitive name, maintaining an ID remapping table
         var groupIdMap = new Dictionary<string, string>(StringComparer.Ordinal);
-        var nextGroupOrder = target.Groups.Count == 0 ? 0 : target.Groups.Max(g => g.SortOrder) + 1;
+        var nextGroupOrder = candidate.Groups.Count == 0 ? 0 : candidate.Groups.Max(g => g.SortOrder) + 1;
 
         foreach (var impGroup in imported.Groups)
         {
-            var matchById = target.Groups.FirstOrDefault(g => string.Equals(g.Id, impGroup.Id, StringComparison.Ordinal));
+            var matchById = candidate.Groups.FirstOrDefault(g => string.Equals(g.Id, impGroup.Id, StringComparison.Ordinal));
             if (matchById is not null)
             {
                 groupIdMap[impGroup.Id] = matchById.Id;
                 continue;
             }
 
-            var matchByName = target.Groups.FirstOrDefault(g =>
+            var matchByName = candidate.Groups.FirstOrDefault(g =>
                 string.Equals(g.Name, impGroup.Name, StringComparison.OrdinalIgnoreCase));
             if (matchByName is not null)
             {
@@ -135,38 +156,48 @@ public sealed class ConfigPortabilityService
 
             var clone = impGroup.Clone();
             clone.SortOrder = nextGroupOrder++;
-            target.Groups.Add(clone);
+            candidate.Groups.Add(clone);
             groupIdMap[impGroup.Id] = clone.Id;
             groupsAdded++;
         }
 
         // 3. Merge hidden discovered keys and deleted exclusions
-        var hiddenSet = new HashSet<string>(target.HiddenDiscoveredKeys, StringComparer.Ordinal);
+        var hiddenSet = new HashSet<string>(candidate.HiddenDiscoveredKeys, StringComparer.Ordinal);
         foreach (var hiddenKey in imported.HiddenDiscoveredKeys)
         {
             if (!string.IsNullOrWhiteSpace(hiddenKey) && hiddenSet.Add(hiddenKey))
             {
-                target.HiddenDiscoveredKeys.Add(hiddenKey);
+                candidate.HiddenDiscoveredKeys.Add(hiddenKey);
                 hiddenAdded++;
             }
         }
 
         var exclusionSet = new HashSet<string>(
-            target.DeletedDiscoveredExclusions.Select(e => e.NormalizedKey),
+            candidate.DeletedDiscoveredExclusions.Select(e => e.NormalizedKey),
             StringComparer.Ordinal);
         foreach (var exclusion in imported.DeletedDiscoveredExclusions)
         {
-            if (!string.IsNullOrWhiteSpace(exclusion.NormalizedKey) && exclusionSet.Add(exclusion.NormalizedKey))
+            var parsedExclusion = EndpointParser.TryParse(exclusion.OriginalEndpoint);
+            if (!parsedExclusion.IsValid || parsedExclusion.Endpoint is null)
             {
-                target.DeletedDiscoveredExclusions.Add(exclusion.Clone());
+                continue;
+            }
+
+            var authKey = parsedExclusion.Endpoint.NormalizedKey;
+            if (exclusionSet.Add(authKey))
+            {
+                var clonedExclusion = exclusion.Clone();
+                clonedExclusion.NormalizedKey = authKey;
+                clonedExclusion.OriginalEndpoint = parsedExclusion.Endpoint.EffectiveEndpoint;
+                candidate.DeletedDiscoveredExclusions.Add(clonedExclusion);
             }
         }
 
-        // 4. Merge connections while enforcing strict unique connection IDs (RDP-001)
+        // 4. Merge connections while enforcing strict unique connection IDs (RDP-001) and authoritative discovery keys (FU-005)
         var targetConnectionIds = new HashSet<string>(
-            target.Connections.Select(c => c.Id),
+            candidate.Connections.Select(c => c.Id),
             StringComparer.Ordinal);
-        var nextConnOrder = target.Connections.Count == 0 ? 0 : target.Connections.Max(c => c.SortOrder) + 1;
+        var nextConnOrder = candidate.Connections.Count == 0 ? 0 : candidate.Connections.Max(c => c.SortOrder) + 1;
         foreach (var impConn in imported.Connections)
         {
             var remappedGroupId = impConn.GroupId is not null && groupIdMap.TryGetValue(impConn.GroupId, out var mapped)
@@ -174,7 +205,7 @@ public sealed class ConfigPortabilityService
                 : null;
 
             // Match by exact ID first
-            var existingById = target.Connections.FirstOrDefault(c =>
+            var existingById = candidate.Connections.FirstOrDefault(c =>
                 string.Equals(c.Id, impConn.Id, StringComparison.Ordinal));
 
             if (existingById is not null)
@@ -184,12 +215,22 @@ public sealed class ConfigPortabilityService
                 continue;
             }
 
-            // If both are discovered entries for the same DiscoveredKey, merge metadata rather than duplicating
-            if (impConn.Source == ConnectionSource.Discovered && !string.IsNullOrWhiteSpace(impConn.DiscoveredKey))
+            // If both are discovered entries for the same authoritative parsed endpoint, merge metadata rather than duplicating
+            var parsedImp = EndpointParser.TryParse(impConn.OriginalEndpoint, impConn.Port);
+            var authDiscoveredKey = impConn.Source == ConnectionSource.Discovered && parsedImp.IsValid && parsedImp.Endpoint is not null
+                ? parsedImp.Endpoint.NormalizedKey
+                : null;
+
+            if (!string.IsNullOrWhiteSpace(authDiscoveredKey))
             {
-                var existingDiscovered = target.Connections.FirstOrDefault(c =>
-                    c.Source == ConnectionSource.Discovered
-                    && string.Equals(c.DiscoveredKey, impConn.DiscoveredKey, StringComparison.Ordinal));
+                var existingDiscovered = candidate.Connections.FirstOrDefault(c =>
+                {
+                    if (c.Source != ConnectionSource.Discovered) return false;
+                    var parsedExisting = EndpointParser.TryParse(c.OriginalEndpoint, c.Port);
+                    return parsedExisting.IsValid
+                        && parsedExisting.Endpoint is not null
+                        && string.Equals(parsedExisting.Endpoint.NormalizedKey, authDiscoveredKey, StringComparison.Ordinal);
+                });
 
                 if (existingDiscovered is not null)
                 {
@@ -212,13 +253,31 @@ public sealed class ConfigPortabilityService
                 clone.Id = freshId;
             }
 
+            clone.DiscoveredKey = authDiscoveredKey;
             clone.GroupId = remappedGroupId;
             clone.SortOrder = nextConnOrder++;
-            target.Connections.Add(clone);
+            candidate.Connections.Add(clone);
             connectionsAdded++;
         }
 
-        return new ConfigMergeSummary(groupsAdded, connectionsAdded, connectionsUpdated, iconsAdded, hiddenAdded);
+        // FU-003: Validate complete merged configuration and serialized size BEFORE mutating target!
+        var (valid, _, validationError) = ConfigStore.ValidateAndSerializeForSave(candidate);
+        if (!valid)
+        {
+            summary = new ConfigMergeSummary(0, 0, 0, 0, 0);
+            errorMessage = validationError ?? "Merged configuration exceeds validation limits.";
+            return false;
+        }
+
+        target.Groups = candidate.Groups;
+        target.Connections = candidate.Connections;
+        target.CustomIcons = candidate.CustomIcons;
+        target.HiddenDiscoveredKeys = candidate.HiddenDiscoveredKeys;
+        target.DeletedDiscoveredExclusions = candidate.DeletedDiscoveredExclusions;
+
+        summary = new ConfigMergeSummary(groupsAdded, connectionsAdded, connectionsUpdated, iconsAdded, hiddenAdded);
+        errorMessage = null;
+        return true;
     }
 
     public RdpDeckConfig PrepareReplacement(RdpDeckConfig validatedImport)
@@ -233,6 +292,13 @@ public sealed class ConfigPortabilityService
 
         copy.ExportedAtUtc = null;
         copy.Preferences.LaunchAtSignIn = false;
+
+        var (saveValid, _, saveError) = ConfigStore.ValidateAndSerializeForSave(copy);
+        if (!saveValid)
+        {
+            throw new InvalidOperationException(saveError ?? "Replacement configuration exceeds save validation limits.");
+        }
+
         return copy;
     }
 

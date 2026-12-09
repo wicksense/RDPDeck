@@ -1,4 +1,5 @@
 using RDPDeck.Core.Models;
+using RDPDeck.Core.Storage;
 using RDPDeck.Core.Validation;
 
 namespace RDPDeck.Core.Discovery;
@@ -136,22 +137,20 @@ public sealed class RdcDiscoveryService
                 .Where(k => !string.IsNullOrWhiteSpace(k)),
             StringComparer.Ordinal);
 
-        // Index existing discovered connections by DiscoveredKey (falling back to normalized endpoint for legacy entries)
+        // Index existing discovered connections strictly by authoritative parsed endpoint (FU-005)
         var existingDiscovered = new Dictionary<string, ConnectionProfile>(StringComparer.Ordinal);
         foreach (var conn in config.Connections.Where(c => c.Source == ConnectionSource.Discovered))
         {
-            var key = conn.DiscoveredKey;
-            if (string.IsNullOrEmpty(key))
+            var reparse = EndpointParser.TryParse(conn.OriginalEndpoint, conn.Port);
+            if (!reparse.IsValid || reparse.Endpoint is null)
             {
-                var reparse = EndpointParser.TryParse(conn.OriginalEndpoint, conn.Port);
-                if (reparse.IsValid && reparse.Endpoint is not null)
-                {
-                    key = reparse.Endpoint.NormalizedKey;
-                    conn.DiscoveredKey = key;
-                }
+                continue;
             }
 
-            if (!string.IsNullOrEmpty(key) && !existingDiscovered.ContainsKey(key))
+            var key = reparse.Endpoint.NormalizedKey;
+            conn.DiscoveredKey = key;
+
+            if (!existingDiscovered.ContainsKey(key))
             {
                 existingDiscovered[key] = conn;
             }
@@ -165,6 +164,8 @@ public sealed class RdcDiscoveryService
         var updated = 0;
         var skippedHidden = 0;
         var skippedExcluded = 0;
+        var warnings = parsedResult.Warnings.ToList();
+        var hitLimitWarning = false;
 
         foreach (var discovered in parsedResult.Connections)
         {
@@ -220,6 +221,17 @@ public sealed class RdcDiscoveryService
                 continue;
             }
 
+            // FU-003: Never allow automatic discovery to exceed MaxConnections and break future config loads
+            if (config.Connections.Count >= ConfigValidator.MaxConnections)
+            {
+                if (!hitLimitWarning)
+                {
+                    warnings.Add($"Reached maximum connection limit ({ConfigValidator.MaxConnections}); additional discovered entries were skipped.");
+                    hitLimitWarning = true;
+                }
+                continue;
+            }
+
             var profile = new ConnectionProfile
             {
                 Id = Services.ConnectionManager.GenerateUniqueConnectionId(config),
@@ -245,7 +257,7 @@ public sealed class RdcDiscoveryService
             UpdatedCount: updated,
             SkippedInvalidCount: parsedResult.SkippedInvalidCount,
             SkippedHiddenCount: skippedHidden,
-            Warnings: parsedResult.Warnings,
+            Warnings: warnings,
             SkippedExcludedCount: skippedExcluded);
     }
 }
