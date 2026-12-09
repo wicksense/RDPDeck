@@ -205,6 +205,34 @@ jobs:
           Expand-Archive -Path artifacts/reviewed-x64/artifact.zip -DestinationPath artifacts/reviewed-x64 -Force
           Remove-Item artifacts/reviewed-x64/artifact.zip -Force
 
+      - name: Configure Windows Server test VM for Windows 11 per-user MSI default
+        shell: pwsh
+        run: |
+          # GitHub's windows-latest runner is Windows Server (not Windows 11 Client).
+          # Windows Server defaults HKLM\...\Installer\DisableMSI to 1 (blocking all non-admin per-user MSIs),
+          # whereas Windows 11 Client (and windows-11-arm) defaults to 0.
+          # Configure DisableMSI=0 strictly for this ephemeral Windows Server test VM so our non-elevated
+          # standard-user token (IsInRole(Administrator)=False) exercises the real Windows 11 per-user install path.
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Host "Runner OS: $($os.Caption) ($($os.Version))"
+          $policyKey = "HKLM:\Software\Policies\Microsoft\Windows\Installer"
+          $hadKey = Test-Path $policyKey
+          $hadVal = $false
+          $prevVal = $null
+          if ($hadKey) {
+            $item = Get-Item -Path $policyKey
+            if ($item.GetValueNames() -contains "DisableMSI") {
+              $hadVal = $true
+              $prevVal = $item.GetValue("DisableMSI")
+            }
+          }
+          Write-Host "Prior DisableMSI policy: present=$hadVal value=$prevVal"
+          "HAD_VAL=$hadVal" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "PREV_VAL=$prevVal" | Out-File -FilePath $env:GITHUB_ENV -Append
+          if (-not $hadKey) { New-Item -Path $policyKey -Force | Out-Null }
+          Set-ItemProperty -Path $policyKey -Name "DisableMSI" -Value 0 -Type DWord
+          Write-Host "Set Windows Server test VM DisableMSI=0 to match Windows 11 Client default."
+
       - name: Run full standard-user MSI verification suite on Windows x64
         shell: pwsh
         run: |
@@ -215,6 +243,17 @@ jobs:
             -PayloadManifestPath artifacts/verify/x64/payload-manifest-win-x64.json `
             -ReviewedPayloadZip artifacts/reviewed-x64/RDPDeck-win-x64-self-contained.zip `
             -ExpectedZipSha256 $env:EXPECTED_X64_ZIP_SHA256
+
+      - name: Restore Windows Server DisableMSI policy
+        if: always()
+        shell: pwsh
+        run: |
+          $policyKey = "HKLM:\Software\Policies\Microsoft\Windows\Installer"
+          if ($env:HAD_VAL -eq "True") {
+            Set-ItemProperty -Path $policyKey -Name "DisableMSI" -Value ([int]$env:PREV_VAL) -Type DWord
+          } elseif (Test-Path $policyKey) {
+            Remove-ItemProperty -Path $policyKey -Name "DisableMSI" -ErrorAction SilentlyContinue
+          }
 
   verify-msi-arm64:
     name: Verify ARM64 MSI & x64 Refusal (Native Windows ARM64)

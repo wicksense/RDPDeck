@@ -49,14 +49,6 @@
                       Type="raw" />
     </Property>
 
-    <Property Id="REMEMBERED_STARTUP" Secure="yes">
-      <RegistrySearch Id="RememberedStartupSearch"
-                      Root="HKCU"
-                      Key="Software\RDPDeck\Installer"
-                      Name="StartupEnabled"
-                      Type="raw" />
-    </Property>
-
     <Property Id="EXISTING_STARTUP_VALUE" Secure="yes">
       <RegistrySearch Id="ExistingStartupValueSearch"
                       Root="HKCU"
@@ -76,6 +68,13 @@
                  Sequence="both"
                  Condition="REMEMBERED_INSTALLFOLDER AND NOT INSTALLFOLDER" />
 
+    <!-- Expected HKCU\...\Run\RDPDeck value for the previously installed copy (REMEMBERED_INSTALLFOLDER always ends with '\') -->
+    <SetProperty Id="PREVIOUS_EXPECTED_STARTUP_VALUE"
+                 Value="&quot;[REMEMBERED_INSTALLFOLDER]RDPDeck.exe&quot;"
+                 After="AppSearch"
+                 Sequence="both"
+                 Condition="REMEMBERED_INSTALLFOLDER" />
+
     <!-- Preserve desktop shortcut choice on upgrade unless explicitly specified on CLI -->
     <SetProperty Id="INSTALL_DESKTOP_SHORTCUT"
                  Value="1"
@@ -83,12 +82,16 @@
                  Sequence="both"
                  Condition="WIX_UPGRADE_DETECTED AND NOT INSTALL_DESKTOP_SHORTCUT AND REMEMBERED_DESKTOP_SHORTCUT = &quot;1&quot;" />
 
-    <!-- Preserve startup choice on upgrade ONLY if startup is still active in HKCU\...\Run -->
+    <!--
+      Preserve the user's ACTUAL current startup preference across upgrades and repairs:
+      Enable INSTALL_STARTUP only when HKCU\...\Run\RDPDeck currently points to the previously installed
+      RDPDeck.exe (never based on stale installer metadata, and never hijacking a portable copy's Run value).
+    -->
     <SetProperty Id="INSTALL_STARTUP"
                  Value="1"
                  After="FindRelatedProducts"
                  Sequence="both"
-                 Condition="WIX_UPGRADE_DETECTED AND NOT INSTALL_STARTUP AND REMEMBERED_STARTUP = &quot;1&quot; AND EXISTING_STARTUP_VALUE" />
+                 Condition="(WIX_UPGRADE_DETECTED OR (Installed AND NOT REMOVE)) AND NOT INSTALL_STARTUP AND PREVIOUS_EXPECTED_STARTUP_VALUE AND (EXISTING_STARTUP_VALUE ~= PREVIOUS_EXPECTED_STARTUP_VALUE)" />
 
     <!-- Windows Installed Apps (per-user Add/Remove Programs) metadata -->
     <Icon Id="RDPDeckIcon" SourceFile="Assets\rdpdeck.ico" />
@@ -114,12 +117,12 @@
                   Return="asyncNoWait" />
 
     <!--
-      Narrowly scoped uninstall cleanup for app-enabled startup registration:
-      When the user installed with INSTALL_STARTUP unchecked (default), later enabled startup inside
-      RDPDeck Settings (writing HKCU\...\Run\RDPDeck = "<INSTALLFOLDER>RDPDeck.exe"), and then uninstalls
-      RDPDeck, remove HKCU\...\Run\RDPDeck ONLY if its current value matches this exact installed executable.
-      Never runs if Run\RDPDeck points to a portable installation in another directory, never runs during
-      upgrades, and interpolates zero dynamic values into ExeCommand.
+      Unified value-checked startup registration cleanup on uninstall:
+      Because StartupRegistrationComponent is Permanent="yes" (so MSI RemoveRegistryValues never blindly
+      deletes a portable copy's HKCU\...\Run\RDPDeck entry), this narrowly scoped action removes
+      HKCU\...\Run\RDPDeck on real uninstallation ONLY when its value matches "[INSTALLFOLDER]RDPDeck.exe".
+      Covers both installer-enabled and Settings-enabled startup, never runs during upgrades, runs strictly
+      as the invoking standard user (Impersonate="yes"), and interpolates zero dynamic values into ExeCommand.
     -->
     <SetProperty Id="EXPECTED_STARTUP_VALUE"
                  Value="&quot;[INSTALLFOLDER]RDPDeck.exe&quot;"
@@ -141,7 +144,7 @@
     <InstallExecuteSequence>
       <Custom Action="CleanupAppStartupRegistration"
               After="RemoveRegistryValues"
-              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND (?StartupRegistrationComponent&lt;&gt;3) AND (EXISTING_STARTUP_VALUE ~= EXPECTED_STARTUP_VALUE)" />
+              Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND (EXISTING_STARTUP_VALUE ~= EXPECTED_STARTUP_VALUE)" />
     </InstallExecuteSequence>
 
     <!--
@@ -226,14 +229,22 @@
                      KeyPath="yes" />
     </Component>
 
-    <!-- Optional Windows sign-in startup registration (disabled by default; matches WindowsStartupManager format) -->
+    <!--
+      Optional Windows sign-in startup registration (disabled by default; matches WindowsStartupManager format).
+      - Condition refuses to silently overwrite an existing HKCU\...\Run\RDPDeck owned by another (portable) copy.
+      - Permanent="yes" prevents MSI RemoveRegistryValues from blindly deleting a portable copy's Run\RDPDeck
+        during uninstall or MajorUpgrade; value-checked removal is performed solely by CleanupAppStartupRegistration.
+      - Transitive="yes" re-evaluates on repair so disabled/portable-owned startup is never overwritten on repair.
+    -->
     <Component Id="StartupRegistrationComponent"
                Directory="INSTALLFOLDER"
                Guid="6B1C9E24-4A73-4F81-9E12-2A7D6C8B4104"
-               Condition="INSTALL_STARTUP = 1">
+               Permanent="yes"
+               Transitive="yes"
+               Condition="INSTALL_STARTUP = 1 AND (NOT EXISTING_STARTUP_VALUE OR (PREVIOUS_EXPECTED_STARTUP_VALUE AND EXISTING_STARTUP_VALUE ~= PREVIOUS_EXPECTED_STARTUP_VALUE))">
       <RegistryValue Root="HKCU"
                      Key="Software\RDPDeck\Installer"
-                     Name="StartupEnabled"
+                     Name="StartupManaged"
                      Type="string"
                      Value="1"
                      KeyPath="yes" />
