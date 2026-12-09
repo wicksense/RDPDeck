@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <!-- Development-only screenshot generator; never packaged or referenced by production binaries -->
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>RDPDeck.ScreenshotGenerator</RootNamespace>
+    <AssemblyName>RDPDeck.ScreenshotGenerator</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\RDPDeck.Core\RDPDeck.Core.csproj" />
+    <ProjectReference Include="..\..\src\RDPDeck.Windows\RDPDeck.Windows.csproj" />
+    <ProjectReference Include="..\..\src\RDPDeck\RDPDeck.csproj" />
+  </ItemGroup>
+
+</Project>

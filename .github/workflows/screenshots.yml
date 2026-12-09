@@ -1,0 +1,61 @@
+name: Generate Screenshots
+
+on:
+  workflow_dispatch:
+    inputs:
+      dpi_scale:
+        description: "DPI render scale factor (1.5 = 144 DPI, 2.0 = 192 DPI)"
+        required: false
+        default: "2.0"
+        type: choice
+        options:
+          - "1.5"
+          - "2.0"
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+
+jobs:
+  generate-screenshots:
+    name: Generate High-DPI WPF Screenshots (Windows x64)
+    runs-on: windows-latest
+    steps:
+      - name: Verify Windows x64 runner architecture
+        shell: pwsh
+        run: |
+          $osArch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          $procArch = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
+          Write-Host "OSArchitecture=$osArch ProcessArchitecture=$procArch"
+          if ($osArch -ne [System.Runtime.InteropServices.Architecture]::X64) {
+            throw "Expected Windows x64 runner, got $osArch"
+          }
+
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+
+      - name: Setup pinned .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Build development-only screenshot generator
+        shell: pwsh
+        run: dotnet build tools/RDPDeck.ScreenshotGenerator/RDPDeck.ScreenshotGenerator.csproj -c Release
+
+      - name: Render and verify high-DPI PNG screenshots using synthetic data
+        shell: pwsh
+        run: |
+          $scale = "${{ github.event.inputs.dpi_scale || '2.0' }}"
+          dotnet run --project tools/RDPDeck.ScreenshotGenerator/RDPDeck.ScreenshotGenerator.csproj -c Release --no-build -- --output artifacts/screenshots --dpi-scale $scale
+          Get-ChildItem artifacts/screenshots/*.png | Format-Table Name, Length -AutoSize
+
+      - name: Upload screenshots artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: rdpdeck-screenshots
+          path: artifacts/screenshots/*.png
+          if-no-files-found: error
