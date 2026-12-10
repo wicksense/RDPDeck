@@ -515,8 +515,10 @@ public static class RdpDeckVerifyInspector
 '@
 
 Add-Type -AssemblyName System.Reflection.Metadata
+Add-Type -AssemblyName System.Collections.Immutable
 $metaAsm = [System.Reflection.Metadata.MetadataReader].Assembly.Location
-Add-Type -TypeDefinition $metaHelperCode -ReferencedAssemblies @($metaAsm)
+$immAsm = [System.Collections.Immutable.ImmutableArray].Assembly.Location
+Add-Type -TypeDefinition $metaHelperCode -ReferencedAssemblies @($metaAsm, $immAsm)
 
 function Assert-True {
     param([bool]$Condition, [string]$Message)
