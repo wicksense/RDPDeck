@@ -75,10 +75,10 @@
                  Sequence="both"
                  Condition="REMEMBERED_INSTALLFOLDER" />
 
-    <!-- Preserve desktop shortcut choice on upgrade unless explicitly specified on CLI -->
+    <!-- Preserve desktop shortcut choice on upgrade unless explicitly specified on CLI (must run after both FindRelatedProducts and AppSearch) -->
     <SetProperty Id="INSTALL_DESKTOP_SHORTCUT"
                  Value="1"
-                 After="FindRelatedProducts"
+                 Before="CostInitialize"
                  Sequence="both"
                  Condition="WIX_UPGRADE_DETECTED AND NOT INSTALL_DESKTOP_SHORTCUT AND REMEMBERED_DESKTOP_SHORTCUT = &quot;1&quot;" />
 
@@ -86,10 +86,12 @@
       Preserve the user's ACTUAL current startup preference across upgrades and repairs:
       Enable INSTALL_STARTUP only when HKCU\...\Run\RDPDeck currently points to the previously installed
       RDPDeck.exe (never based on stale installer metadata, and never hijacking a portable copy's Run value).
+      Scheduled Before="CostInitialize" so FindRelatedProducts, AppSearch, and PREVIOUS_EXPECTED_STARTUP_VALUE
+      have all completed before Component conditions evaluate at CostFinalize.
     -->
     <SetProperty Id="INSTALL_STARTUP"
                  Value="1"
-                 After="FindRelatedProducts"
+                 Before="CostInitialize"
                  Sequence="both"
                  Condition="(WIX_UPGRADE_DETECTED OR (Installed AND NOT REMOVE)) AND NOT INSTALL_STARTUP AND PREVIOUS_EXPECTED_STARTUP_VALUE AND (EXISTING_STARTUP_VALUE ~= PREVIOUS_EXPECTED_STARTUP_VALUE)" />
 
