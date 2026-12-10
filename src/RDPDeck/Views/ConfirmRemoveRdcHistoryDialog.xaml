@@ -68,7 +68,7 @@
                        Foreground="{DynamicResource TextSecondaryBrush}"
                        TextWrapping="Wrap"
                        Margin="0,0,0,6" />
-            <TextBlock Text="Saved credentials, certificate information, and the remote computer will not be affected. You can reconnect manually using Remote Desktop Connection."
+            <TextBlock Text="Saved credentials, username hints, certificate information, default RDC settings, and the remote computer are preserved. Because RDPDeck does not modify Default.rdp, the last-used address may remain in the native RDC Computer field until another connection is made. You can reconnect manually using Remote Desktop Connection."
                        FontSize="12.5"
                        Foreground="{DynamicResource TextSecondaryBrush}"
                        TextWrapping="Wrap" />

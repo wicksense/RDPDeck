@@ -25,6 +25,7 @@ Automated unit tests (`RDPDeck.Core.Tests`) verify core logic on Linux and Windo
 - [ ] Launch two different connections simultaneously and verify multiple concurrent `mstsc.exe` windows work smoothly.
 - [ ] Verify the RDPDeck status banner reports *Launched Remote Desktop Connection for ...* and never claims the remote session connected.
 - [ ] Enable **Minimize after launching a connection** in Settings, launch a tile, and verify RDPDeck minimizes.
+- [ ] **Client-side credential prompting (Linux `xrdp` / non-NLA host):** Verify the checkbox under **Add/Edit Connection → Optional Native RDC Settings** defaults unchecked; enable it for a non-NLA server without saved credentials and verify native `mstsc.exe` presents the Windows credential dialog with **Remember me**, and subsequent launches reuse those Windows-saved credentials automatically. Verify directly associated `.rdp` files disable the checkbox and remain unmodified.
 
 ## 4. UI, Themes, High-DPI & Accessibility
 
@@ -45,7 +46,7 @@ Automated unit tests (`RDPDeck.Core.Tests`) verify core logic on Linux and Windo
 - [ ] Hide a discovered connection via **Hide from RDPDeck**, click **Refresh** (`F5`), verify it does not reappear and Windows RDC registry history is unchanged, then restore it from **Hidden / Excluded**.
 - [ ] Delete a discovered connection via **Delete from RDPDeck**, click **Refresh** (`F5`) and restart RDPDeck, verify it does **not** reappear and Windows RDC history is unchanged, then restore it independently via **Hidden & Deleted Connections** (also accessible in Settings).
 - [ ] Create a second manual profile targeting the same endpoint as a discovered connection, then use **Remove from Windows RDC History...** on the discovered connection:
-  - [ ] Confirm the dialog displays the connection's friendly name, exact authoritative effective endpoint, matching MRU entry count (when > 1), explains clearly that **only Windows RDC MRU history** will be modified (leaving RDPDeck tiles unchanged), and has **Cancel** focused as the default button.
+  - [ ] Confirm the dialog displays the connection's friendly name, exact authoritative effective endpoint, matching MRU entry count (when > 1), explains clearly that **only Windows RDC MRU history** will be modified (preserving RDPDeck tiles, saved credentials, username hints, cached certificates, and `Default.rdp`, and noting that the last-used address may remain in the native RDC Computer field until another connection is made), and has **Cancel** focused as the default button.
   - [ ] Open `mstsc.exe` and re-open the confirmation dialog; verify the **Remove** button is **disabled** with the blocking notice instructing you to close Remote Desktop Connection, and confirm `mstsc.exe` is **never terminated**.
   - [ ] Close `mstsc.exe`, confirm **Remove**, and verify via `regedit.exe` that:
     - Only matching `MRU*` values under `HKCU\Software\Microsoft\Terminal Server Client\Default` were deleted atomically.
@@ -89,4 +90,5 @@ Automated CI executes silent (`/qn`) standard-user install, native app launch, r
 - [ ] **Windows Installed Apps UI:** Open **Windows Settings → Apps → Installed apps**, confirm **RDPDeck** appears with version `0.1.0`, publisher `RDPDeck Contributors`, and the RDPDeck icon, and test uninstalling directly from Installed apps.
 - [ ] **Interactive wrong-architecture dialog (ARM64):** Double-click `RDPDeck-win-x64.msi` on a physical Windows 11 ARM64 PC and confirm the installer refuses immediately with a clear processor-architecture error dialog before writing any files.
 - [ ] **Invalid path dialog (without `uica.dll`):** Enter a non-existent drive (`Q:\BadPath`) or UNC path (`\\server\share\RDPDeck`) in the folder field and click **Next**; confirm Windows Installer displays an error dialog and prevents proceeding.
+- [ ] **Physical in-place same-version MSI upgrade (`v0.1.0` → updated `v0.1.0`):** On a Windows 11 machine with the earlier `v0.1.0` MSI already installed (with existing connections, preferences, shortcuts, and/or startup registration), double-click the updated `v0.1.0` MSI without uninstalling first; confirm it upgrades cleanly in place, preserves all user data/preferences/shortcuts/startup registration, shows only one **RDPDeck** entry in **Installed apps**, exposes **Client-side credential prompting**, and can be repaired and uninstalled cleanly afterward. Also test starting the upgrade while `RDPDeck.exe` is running to verify the Windows Installer Files-in-Use / Restart Manager prompt closes and replaces files cleanly.
 
