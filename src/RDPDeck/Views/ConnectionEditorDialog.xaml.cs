@@ -117,6 +117,7 @@ public partial class ConnectionEditorDialog : Window
         SelectTriStateCombo(DisplayModeCombo, opts.FullScreen);
         SelectTriStateCombo(MultiMonCombo, opts.UseAllMonitors);
         AdminSessionCheckBox.IsChecked = opts.AdminSession == true;
+        ClientCredentialPromptCheckBox.IsChecked = opts.PromptForCredentialsOnClient && !opts.HasAssociatedRdpFile;
         WidthBox.Text = opts.DesktopWidth?.ToString() ?? string.Empty;
         HeightBox.Text = opts.DesktopHeight?.ToString() ?? string.Empty;
         GatewayHostBox.Text = opts.GatewayHostname ?? string.Empty;
@@ -185,7 +186,20 @@ public partial class ConnectionEditorDialog : Window
         }
 
         var path = RdpFilePathBox.Text.Trim();
-        if (string.IsNullOrEmpty(path))
+        var hasAssociatedRdp = !string.IsNullOrEmpty(path);
+        if (ClientCredentialPromptCheckBox is not null)
+        {
+            ClientCredentialPromptCheckBox.IsEnabled = !hasAssociatedRdp;
+        }
+
+        if (ClientCredentialPromptAssociatedNote is not null)
+        {
+            ClientCredentialPromptAssociatedNote.Visibility = hasAssociatedRdp
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+
+        if (!hasAssociatedRdp)
         {
             AssociatedRdpNoticeBanner.Visibility = Visibility.Collapsed;
             return;
@@ -366,6 +380,7 @@ public partial class ConnectionEditorDialog : Window
             FullScreen = fullScreenChoice,
             UseAllMonitors = multiMonChoice,
             AdminSession = AdminSessionCheckBox.IsChecked == true ? true : null,
+            PromptForCredentialsOnClient = string.IsNullOrWhiteSpace(associatedPath) && ClientCredentialPromptCheckBox.IsChecked == true,
             DesktopWidth = fullScreenChoice == true ? null : width,
             DesktopHeight = fullScreenChoice == true ? null : height,
             GatewayHostname = string.IsNullOrWhiteSpace(gatewayHost) ? null : gatewayHost,

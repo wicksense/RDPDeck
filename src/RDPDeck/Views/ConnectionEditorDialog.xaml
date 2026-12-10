@@ -230,6 +230,26 @@
                                       Margin="0,2,0,10"
                                       Foreground="{DynamicResource TextPrimaryBrush}" />
 
+                            <StackPanel Margin="0,0,0,10">
+                                <CheckBox x:Name="ClientCredentialPromptCheckBox"
+                                          Content="Client-side credential prompting"
+                                          Margin="0,0,0,2"
+                                          Foreground="{DynamicResource TextPrimaryBrush}"
+                                          AutomationProperties.Name="Client-side credential prompting" />
+                                <TextBlock Text="Use the native Windows credential dialog for servers such as Linux xrdp. Windows can remember credentials for subsequent connections."
+                                           FontSize="11.5"
+                                           Foreground="{DynamicResource TextMutedBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="22,0,0,0" />
+                                <TextBlock x:Name="ClientCredentialPromptAssociatedNote"
+                                           Text="Not applied while a directly associated .rdp file is set; the associated file's own settings are preserved."
+                                           FontSize="11.5"
+                                           Foreground="{DynamicResource WarningBannerForegroundBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="22,4,0,0"
+                                           Visibility="Collapsed" />
+                            </StackPanel>
+
                             <!-- Custom Resolution -->
                             <TextBlock Text="Custom Window Resolution (pixels, when not full-screen)"
                                        FontSize="12"

@@ -62,6 +62,7 @@ public sealed class ConnectionTileViewModel : ObservableObject
             else if (opts.UseAllMonitors == false) parts.Add("Single Monitor");
             if (opts.HasCustomResolution && opts.FullScreen != true) parts.Add($"{opts.DesktopWidth}×{opts.DesktopHeight}");
             if (opts.AdminSession == true) parts.Add("Admin");
+            if (opts.PromptForCredentialsOnClient && !opts.HasAssociatedRdpFile) parts.Add("Client Prompt");
             if (opts.HasGateway) parts.Add("Gateway");
             if (opts.HasAssociatedRdpFile) parts.Add("Direct .rdp File");
             return string.Join(" · ", parts);

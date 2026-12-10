@@ -48,6 +48,7 @@ public sealed class RdpConnectionOptions
     public int? DesktopWidth { get; set; }
     public int? DesktopHeight { get; set; }
     public bool? AdminSession { get; set; }
+    public bool PromptForCredentialsOnClient { get; set; }
     public string? GatewayHostname { get; set; }
     public int? GatewayUsageMethod { get; set; }
     public string? AssociatedRdpFilePath { get; set; }
@@ -69,6 +70,7 @@ public sealed class RdpConnectionOptions
         || UseAllMonitors.HasValue
         || HasCustomResolution
         || AdminSession == true
+        || PromptForCredentialsOnClient
         || HasGateway
         || HasAssociatedRdpFile;
 
@@ -79,6 +81,7 @@ public sealed class RdpConnectionOptions
         DesktopWidth = DesktopWidth,
         DesktopHeight = DesktopHeight,
         AdminSession = AdminSession,
+        PromptForCredentialsOnClient = PromptForCredentialsOnClient,
         GatewayHostname = GatewayHostname,
         GatewayUsageMethod = GatewayUsageMethod,
         AssociatedRdpFilePath = AssociatedRdpFilePath,

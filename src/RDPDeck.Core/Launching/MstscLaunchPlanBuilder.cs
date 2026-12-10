@@ -96,10 +96,13 @@ public static class MstscLaunchPlanBuilder
         // launch directly via mstsc.exe /v:<target> with zero temporary files.
         // Explicitly disabled FullScreen (false) or UseAllMonitors (false) require a minimal generated .rdp
         // file because mstsc.exe has no CLI switch to override Default.rdp back to windowed or single-monitor (RDP-010).
+        // Client-side credential prompting also requires a generated .rdp file because mstsc.exe CLI switches
+        // (including /prompt) do not trigger the native Windows credential dialog for non-NLA servers such as xrdp.
         var needsRdpFile = options.HasGateway
             || profile.HasExplicitUsernameOverride
             || options.FullScreen == false
-            || options.UseAllMonitors == false;
+            || options.UseAllMonitors == false
+            || options.PromptForCredentialsOnClient;
 
         if (!needsRdpFile)
         {
@@ -156,6 +159,12 @@ public static class MstscLaunchPlanBuilder
         if (options.AdminSession == true)
         {
             sb.Append("administrative session:i:1\r\n");
+        }
+
+        if (options.PromptForCredentialsOnClient)
+        {
+            sb.Append("prompt for credentials:i:0\r\n");
+            sb.Append("prompt for credentials on client:i:1\r\n");
         }
 
         // Note: The launcher passes the generated .rdp path as Argument 0, followed by switches if needed.
