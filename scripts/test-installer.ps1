@@ -44,7 +44,11 @@ param(
     [string]$ReviewedPayloadZip,
 
     [Parameter(Mandatory = $true)]
-    [string]$ExpectedZipSha256
+    [string]$ExpectedZipSha256,
+
+    [string]$PreviousMsiPath = "",
+
+    [string]$ExpectedPreviousMsiSha256 = ""
 )
 
 Set-StrictMode -Version Latest
@@ -55,6 +59,9 @@ $MsiPath = (Resolve-Path $MsiPath).Path
 $WrongArchMsiPath = (Resolve-Path $WrongArchMsiPath).Path
 $PayloadManifestPath = (Resolve-Path $PayloadManifestPath).Path
 $ReviewedPayloadZip = (Resolve-Path $ReviewedPayloadZip).Path
+if (-not [string]::IsNullOrWhiteSpace($PreviousMsiPath)) {
+    $PreviousMsiPath = (Resolve-Path $PreviousMsiPath).Path
+}
 
 $expectedNativeMachine = if ($Rid -eq "win-arm64") { [uint16]0xAA64 } else { [uint16]0x8664 }
 $installDir = Join-Path $env:LOCALAPPDATA "Programs\RDPDeck"
@@ -321,10 +328,195 @@ public static class RdpDeckStdUserRunner
             CloseHandle(hToken);
         }
     }
+
+    public static int StartAppAndKeepRunning(string exePath, string workingDirectory, ushort expectedNativeMachine, int stayAliveMs = 3000)
+    {
+        var hToken = CreateStandardUserToken();
+        try
+        {
+            var si = new STARTUPINFOW { cb = Marshal.SizeOf<STARTUPINFOW>() };
+            var cmd = "\"" + exePath + "\"";
+            if (!CreateProcessAsUserW(
+                hToken, exePath, cmd, IntPtr.Zero, IntPtr.Zero, false,
+                CREATE_UNICODE_ENVIRONMENT, IntPtr.Zero, workingDirectory, ref si, out var pi))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateProcessAsUserW failed starting app: " + exePath);
+            }
+
+            try
+            {
+                var wait = WaitForSingleObject(pi.hProcess, (uint)stayAliveMs);
+                if (wait == 0)
+                {
+                    GetExitCodeProcess(pi.hProcess, out var earlyCode);
+                    throw new InvalidOperationException("RDPDeck.exe exited prematurely with code " + earlyCode);
+                }
+
+                if (!IsWow64Process2(pi.hProcess, out var processMachine, out var nativeMachine))
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "IsWow64Process2 failed.");
+
+                if (processMachine != 0)
+                    throw new InvalidOperationException(string.Format("RDPDeck.exe is running under WoW64/emulation! processMachine=0x{0:X4}, nativeMachine=0x{1:X4}", processMachine, nativeMachine));
+
+                if (nativeMachine != expectedNativeMachine)
+                    throw new InvalidOperationException(string.Format("Unexpected nativeMachine 0x{0:X4} (expected 0x{1:X4})", nativeMachine, expectedNativeMachine));
+
+                return pi.dwProcessId;
+            }
+            catch
+            {
+                try { TerminateProcess(pi.hProcess, 0); } catch { }
+                WaitForSingleObject(pi.hProcess, 5000);
+                throw;
+            }
+            finally
+            {
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+            }
+        }
+        finally
+        {
+            CloseHandle(hToken);
+        }
+    }
 }
 '@
 
 Add-Type -TypeDefinition $nativeHelperCode
+
+$metaHelperCode = @'
+using System;
+using System.IO;
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Reflection.PortableExecutable;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class RdpDeckVerifyInspector
+{
+    private const uint ERROR_SUCCESS = 0;
+    private const uint ERROR_MORE_DATA = 234;
+    private const uint ERROR_NO_MORE_ITEMS = 259;
+
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    private static extern uint MsiOpenDatabaseW(string szDatabasePath, IntPtr szPersist, out uint phDatabase);
+
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    private static extern uint MsiDatabaseOpenViewW(uint hDatabase, string szQuery, out uint phView);
+
+    [DllImport("msi.dll")]
+    private static extern uint MsiViewExecute(uint hView, uint hRecord);
+
+    [DllImport("msi.dll")]
+    private static extern uint MsiViewFetch(uint hView, out uint phRecord);
+
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    private static extern uint MsiRecordGetStringW(uint hRecord, uint iField, StringBuilder szValueBuf, ref uint pcchValueBuf);
+
+    [DllImport("msi.dll")]
+    private static extern uint MsiCloseHandle(uint hAny);
+
+    public static string GetMsiProperty(string msiPath, string propertyName)
+    {
+        uint rc = MsiOpenDatabaseW(msiPath, IntPtr.Zero, out uint hDb);
+        if (rc != ERROR_SUCCESS)
+            throw new InvalidOperationException("MsiOpenDatabaseW failed (" + rc + ") for " + msiPath);
+        try
+        {
+            string sql = "SELECT `Value` FROM `Property` WHERE `Property` = '" + propertyName.Replace("'", "''") + "'";
+            rc = MsiDatabaseOpenViewW(hDb, sql, out uint hView);
+            if (rc != ERROR_SUCCESS)
+                throw new InvalidOperationException("MsiDatabaseOpenViewW failed (" + rc + ")");
+            try
+            {
+                rc = MsiViewExecute(hView, 0);
+                if (rc != ERROR_SUCCESS)
+                    throw new InvalidOperationException("MsiViewExecute failed (" + rc + ")");
+                rc = MsiViewFetch(hView, out uint hRec);
+                if (rc == ERROR_NO_MORE_ITEMS) return null;
+                if (rc != ERROR_SUCCESS)
+                    throw new InvalidOperationException("MsiViewFetch failed (" + rc + ")");
+                try
+                {
+                    uint len = 256;
+                    var sb = new StringBuilder((int)len);
+                    rc = MsiRecordGetStringW(hRec, 1, sb, ref len);
+                    if (rc == ERROR_MORE_DATA)
+                    {
+                        len += 1;
+                        sb = new StringBuilder((int)len);
+                        rc = MsiRecordGetStringW(hRec, 1, sb, ref len);
+                    }
+                    if (rc != ERROR_SUCCESS)
+                        throw new InvalidOperationException("MsiRecordGetStringW failed (" + rc + ")");
+                    return sb.ToString();
+                }
+                finally { MsiCloseHandle(hRec); }
+            }
+            finally { MsiCloseHandle(hView); }
+        }
+        finally { MsiCloseHandle(hDb); }
+    }
+
+    public static bool HasTypeProperty(string assemblyPath, string typeName, string propertyName)
+    {
+        using var fs = File.OpenRead(assemblyPath);
+        using var pe = new PEReader(fs);
+        var md = pe.GetMetadataReader();
+        foreach (var th in md.TypeDefinitions)
+        {
+            var td = md.GetTypeDefinition(th);
+            if (!string.Equals(md.GetString(td.Name), typeName, StringComparison.Ordinal)) continue;
+            foreach (var ph in td.GetProperties())
+            {
+                var pd = md.GetPropertyDefinition(ph);
+                if (string.Equals(md.GetString(pd.Name), propertyName, StringComparison.Ordinal))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    public static bool HasTypeField(string assemblyPath, string typeName, string fieldName)
+    {
+        using var fs = File.OpenRead(assemblyPath);
+        using var pe = new PEReader(fs);
+        var md = pe.GetMetadataReader();
+        foreach (var th in md.TypeDefinitions)
+        {
+            var td = md.GetTypeDefinition(th);
+            if (!string.Equals(md.GetString(td.Name), typeName, StringComparison.Ordinal)) continue;
+            foreach (var fh in td.GetFields())
+            {
+                var fd = md.GetFieldDefinition(fh);
+                if (string.Equals(md.GetString(fd.Name), fieldName, StringComparison.Ordinal))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    public static bool HasUserString(string assemblyPath, string expected)
+    {
+        using var fs = File.OpenRead(assemblyPath);
+        using var pe = new PEReader(fs);
+        var md = pe.GetMetadataReader();
+        if (md.GetHeapSize(HeapIndex.UserString) <= 1) return false;
+        for (var h = MetadataTokens.UserStringHandle(1); !h.IsNil; h = md.GetNextHandle(h))
+        {
+            if (string.Equals(md.GetUserString(h), expected, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+}
+'@
+
+Add-Type -AssemblyName System.Reflection.Metadata
+$metaAsm = [System.Reflection.Metadata.MetadataReader].Assembly.Location
+Add-Type -TypeDefinition $metaHelperCode -ReferencedAssemblies @($metaAsm)
 
 function Assert-True {
     param([bool]$Condition, [string]$Message)
@@ -449,6 +641,25 @@ function Get-StartupRunValue {
     $item = Get-Item -Path $runKeyPath -ErrorAction SilentlyContinue
     if ($null -eq $item) { return $null }
     return $item.GetValue("RDPDeck", $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+}
+
+function Get-CredentialManagerSnapshot {
+    $cmdkey = Join-Path $env:SystemRoot "System32\cmdkey.exe"
+    if (-not (Test-Path $cmdkey -PathType Leaf)) { return "<UNAVAILABLE>" }
+    $lines = & $cmdkey /list 2>&1
+    return (($lines | ForEach-Object { [string]$_ }) -join "`n")
+}
+
+function Test-InstalledFeatureMetadata {
+    param([string]$InstalledRoot)
+    $coreDll = Join-Path $InstalledRoot "RDPDeck.Core.dll"
+    $appDll = Join-Path $InstalledRoot "RDPDeck.dll"
+    return [PSCustomObject]@{
+        HasCoreProperty        = [RdpDeckVerifyInspector]::HasTypeProperty($coreDll, "RdpConnectionOptions", "PromptForCredentialsOnClient")
+        HasPromptZeroLiteral   = [RdpDeckVerifyInspector]::HasUserString($coreDll, "prompt for credentials:i:0`r`n")
+        HasPromptClientLiteral = [RdpDeckVerifyInspector]::HasUserString($coreDll, "prompt for credentials on client:i:1`r`n")
+        HasEditorCheckBox      = [RdpDeckVerifyInspector]::HasTypeField($appDll, "ConnectionEditorDialog", "ClientCredentialPromptCheckBox")
+    }
 }
 
 function Invoke-MsiStdUser {
@@ -774,9 +985,253 @@ try {
     }
 
     # =========================================================================
-    # 10. Post-Test Registry, Service, and Scheduled Task Integrity Audit
+    # 10. Real In-Place Same-Version Upgrade: Previous v0.1.0 MSI -> New v0.1.0 MSI
     # =========================================================================
-    Write-Host "`n==> [Test 10] Auditing Windows RDC history, Services, Scheduled Tasks, and HKLM..."
+    if (-not [string]::IsNullOrWhiteSpace($PreviousMsiPath)) {
+        Write-Host "`n==> [Test 10] Real in-place same-version upgrade (Previous v0.1.0 MSI -> New v0.1.0 MSI)..."
+
+        $prevMsiHash = (Get-FileHash -Path $PreviousMsiPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        Write-Host "  Previous MSI: $PreviousMsiPath (SHA-256: $prevMsiHash)"
+        if (-not [string]::IsNullOrWhiteSpace($ExpectedPreviousMsiSha256)) {
+            $expPrev = $ExpectedPreviousMsiSha256.Trim().ToLowerInvariant()
+            Assert-True ($prevMsiHash -eq $expPrev) "Previous MSI SHA-256 mismatch: expected $expPrev, got $prevMsiHash"
+            Write-Host "  PASS: Previous v0.1.0 MSI matches expected verified SHA-256."
+        }
+
+        $prevProductCode = [RdpDeckVerifyInspector]::GetMsiProperty($PreviousMsiPath, "ProductCode")
+        $prevUpgradeCode = [RdpDeckVerifyInspector]::GetMsiProperty($PreviousMsiPath, "UpgradeCode")
+        $prevVersion     = [RdpDeckVerifyInspector]::GetMsiProperty($PreviousMsiPath, "ProductVersion")
+        $newProductCode  = [RdpDeckVerifyInspector]::GetMsiProperty($MsiPath, "ProductCode")
+        $newUpgradeCode  = [RdpDeckVerifyInspector]::GetMsiProperty($MsiPath, "UpgradeCode")
+        $newVersion      = [RdpDeckVerifyInspector]::GetMsiProperty($MsiPath, "ProductVersion")
+        Write-Host "  Previous MSI: Version=$prevVersion ProductCode=$prevProductCode UpgradeCode=$prevUpgradeCode"
+        Write-Host "  New MSI     : Version=$newVersion ProductCode=$newProductCode UpgradeCode=$newUpgradeCode"
+        Assert-True ($prevVersion -eq "0.1.0" -and $newVersion -eq "0.1.0") "Expected both MSIs to be version 0.1.0 (got $prevVersion -> $newVersion)."
+        Assert-True ($prevUpgradeCode -eq $newUpgradeCode) "UpgradeCode mismatch between previous and new MSI!"
+        Assert-True ($prevProductCode -ne $newProductCode) "ProductCode must differ between previous and new MSI for MajorUpgrade!"
+
+        # Start from clean startup/data state for same-version upgrade verification
+        Remove-ItemProperty -Path $runKeyPath -Name "RDPDeck" -ErrorAction SilentlyContinue
+        $credSnapshotBefore = Get-CredentialManagerSnapshot
+        $rdcSnapshotBeforeSameVer = Get-RegistryTreeSnapshot $rdcRegPath
+
+        # 10a. Install previous v0.1.0 MSI with Desktop shortcut + Startup enabled
+        $resPrevInstall = Invoke-MsiStdUser -Arguments "/i `"$PreviousMsiPath`" INSTALL_DESKTOP_SHORTCUT=1 INSTALL_STARTUP=1" -LogName "10a-install-previous-v010.log"
+        Assert-MsiExitZero -Result $resPrevInstall -Context "Installing previous v0.1.0 MSI failed"
+        Assert-True (Test-Path (Join-Path $installDir "RDPDeck.exe") -PathType Leaf) "Previous MSI did not install RDPDeck.exe."
+        Assert-True (Test-Path $startMenuLnk -PathType Leaf) "Previous MSI did not create Start Menu shortcut."
+        Assert-True (Test-Path $desktopLnk -PathType Leaf) "Previous MSI did not create Desktop shortcut."
+        Assert-True ((Get-StartupRunValue) -ieq $expectedRun) "Previous MSI did not register startup Run\RDPDeck."
+
+        $oldCoreHash = (Get-FileHash -Path (Join-Path $installDir "RDPDeck.Core.dll") -Algorithm SHA256).Hash.ToLowerInvariant()
+        $oldAppHash  = (Get-FileHash -Path (Join-Path $installDir "RDPDeck.dll") -Algorithm SHA256).Hash.ToLowerInvariant()
+        $oldMeta = Test-InstalledFeatureMetadata -InstalledRoot $installDir
+        Assert-True (-not $oldMeta.HasCoreProperty) "Previous v0.1.0 RDPDeck.Core.dll unexpectedly already had PromptForCredentialsOnClient!"
+        Assert-True (-not $oldMeta.HasEditorCheckBox) "Previous v0.1.0 RDPDeck.dll unexpectedly already had ClientCredentialPromptCheckBox!"
+        Write-Host "  PASS: Previous v0.1.0 installed cleanly (Core=$oldCoreHash, App=$oldAppHash; PromptForCredentialsOnClient absent)."
+
+        # 10b. Establish representative user configuration, profiles, preferences, and history backup
+        $richConfigPath = Join-Path $userDataDir "config.json"
+        $richBackupPath = Join-Path $backupDir "rdc-mru-backup-upgrade-v010.json"
+        $richConfigJson = @'
+{
+  "schemaVersion": 1,
+  "preferences": {
+    "theme": 2,
+    "viewMode": 1,
+    "tileSize": 2,
+    "sortMode": 1,
+    "autoDiscoverRdcHistory": false,
+    "minimizeAfterLaunch": true,
+    "rememberWindowBounds": true,
+    "minimizeToTray": false,
+    "launchAtSignIn": true,
+    "windowWidth": 1180,
+    "windowHeight": 740
+  },
+  "groups": [
+    { "id": "grp-work", "name": "Work", "sortOrder": 0 },
+    { "id": "grp-linux", "name": "Linux VMs", "sortOrder": 1 }
+  ],
+  "connections": [
+    {
+      "id": "conn-win-01",
+      "friendlyName": "Build Server",
+      "originalEndpoint": "build01.example.internal",
+      "host": "build01.example.internal",
+      "groupId": "grp-work",
+      "isFavorite": true,
+      "iconKey": "server",
+      "source": 1,
+      "sortOrder": 0,
+      "rdpOptions": { "fullScreen": true }
+    },
+    {
+      "id": "conn-linux-01",
+      "friendlyName": "Ubuntu xrdp Lab",
+      "originalEndpoint": "192.0.2.55:3390",
+      "host": "192.0.2.55",
+      "port": 3390,
+      "usernameHint": "devuser",
+      "description": "Linux VM for upgrade test",
+      "groupId": "grp-linux",
+      "isFavorite": true,
+      "iconKey": "linux",
+      "source": 1,
+      "sortOrder": 1
+    }
+  ],
+  "hiddenDiscoveredKeys": ["legacy-hidden.example.internal:3389"],
+  "deletedDiscoveredExclusions": []
+}
+'@
+        $richConfigJson | Set-Content -Path $richConfigPath -Encoding UTF8
+        '{"schemaVersion":1,"backupId":"upg010","createdAtUtc":"2026-12-09T00:00:00Z","targetEndpoint":"old-mru.example.internal","registryPath":"HKCU\\Software\\Microsoft\\Terminal Server Client\\Default","entries":[{"valueName":"MRU0","valueKind":"String","endpointValue":"old-mru.example.internal"}]}' | Set-Content -Path $richBackupPath -Encoding UTF8
+        $richConfigHash = (Get-FileHash -Path $richConfigPath -Algorithm SHA256).Hash
+        $richBackupHash = (Get-FileHash -Path $richBackupPath -Algorithm SHA256).Hash
+
+        # 10c. Install new v0.1.0 MSI directly over previous v0.1.0 MSI (no uninstall, no option flags)
+        $resSameVerUpg = Invoke-MsiStdUser -Arguments "/i `"$MsiPath`"" -LogName "10b-same-version-upgrade.log"
+        Assert-MsiExitZero -Result $resSameVerUpg -Context "Same-version in-place upgrade (previous v0.1.0 -> new v0.1.0) failed"
+
+        # Verify ALL installed files match the new approved payload manifest verbatim AND binaries actually updated
+        Verify-InstalledPayloadHashes -Manifest $manifest -InstalledRoot $installDir
+        $newCoreHash = (Get-FileHash -Path (Join-Path $installDir "RDPDeck.Core.dll") -Algorithm SHA256).Hash.ToLowerInvariant()
+        $newAppHash  = (Get-FileHash -Path (Join-Path $installDir "RDPDeck.dll") -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-True ($newCoreHash -ne $oldCoreHash) "RDPDeck.Core.dll hash did not change during same-version upgrade!"
+        Assert-True ($newAppHash -ne $oldAppHash) "RDPDeck.dll hash did not change during same-version upgrade!"
+
+        # Verify new client-side credential prompting functionality is present in upgraded installation
+        $newMeta = Test-InstalledFeatureMetadata -InstalledRoot $installDir
+        Assert-True ($newMeta.HasCoreProperty) "Upgraded RDPDeck.Core.dll missing RdpConnectionOptions.PromptForCredentialsOnClient!"
+        Assert-True ($newMeta.HasPromptZeroLiteral) "Upgraded RDPDeck.Core.dll missing 'prompt for credentials:i:0' literal!"
+        Assert-True ($newMeta.HasPromptClientLiteral) "Upgraded RDPDeck.Core.dll missing 'prompt for credentials on client:i:1' literal!"
+        Assert-True ($newMeta.HasEditorCheckBox) "Upgraded RDPDeck.dll missing ConnectionEditorDialog.ClientCredentialPromptCheckBox!"
+        Write-Host "  PASS: Upgraded installation contains updated binaries and verified Client-side credential prompting metadata."
+
+        # Verify single Installed Apps entry, shortcuts, startup, and user data preservation
+        $arpAfterSameVer = @(Get-PerUserInstalledAppsEntries)
+        Assert-True ($arpAfterSameVer.Count -eq 1) "Expected exactly 1 Installed Apps entry after same-version upgrade, found $($arpAfterSameVer.Count)"
+        Assert-True ($arpAfterSameVer[0].DisplayVersion -eq "0.1.0") "Expected DisplayVersion 0.1.0, got $($arpAfterSameVer[0].DisplayVersion)"
+        Assert-True ([string]$arpAfterSameVer[0].UninstallString -match [Regex]::Escape($newProductCode)) "Installed Apps UninstallString does not reference new ProductCode $newProductCode! Got: $($arpAfterSameVer[0].UninstallString)"
+        Assert-True (@(Get-HkcuInstallerProductEntries).Count -eq 1) "Expected 1 HKCU Installer\Products entry after same-version upgrade."
+
+        Assert-True (Test-Path $startMenuLnk -PathType Leaf) "Start Menu shortcut missing after same-version upgrade!"
+        Assert-True ((Get-ShortcutInfo $startMenuLnk).TargetPath -ieq (Join-Path $installDir "RDPDeck.exe")) "Start Menu shortcut target invalid after upgrade."
+        Assert-True (Test-Path $desktopLnk -PathType Leaf) "Desktop shortcut lost during same-version upgrade!"
+        Assert-True ((Get-ShortcutInfo $desktopLnk).TargetPath -ieq (Join-Path $installDir "RDPDeck.exe")) "Desktop shortcut target invalid after upgrade."
+        Assert-True ((Get-StartupRunValue) -ieq $expectedRun) "Startup registration lost or altered during same-version upgrade! Got: $(Get-StartupRunValue)"
+
+        Assert-True ((Get-FileHash -Path $richConfigPath -Algorithm SHA256).Hash -eq $richConfigHash) "User config.json was modified during same-version upgrade!"
+        Assert-True ((Get-FileHash -Path $richBackupPath -Algorithm SHA256).Hash -eq $richBackupHash) "User RDC history backup was modified during same-version upgrade!"
+        Write-Host "  PASS: Single ARP entry (new ProductCode), valid shortcuts & startup, and byte-for-byte preserved config/backups."
+
+        # Launch upgraded RDPDeck.exe natively and verify user config still loads intact
+        $upgradedLaunchInfo = [RdpDeckStdUserRunner]::LaunchAppAndVerifyNativeArch(
+            (Join-Path $installDir "RDPDeck.exe"),
+            $installDir,
+            $expectedNativeMachine,
+            3000)
+        Write-Host "  PASS: Upgraded RDPDeck.exe launched cleanly as native $Rid ($upgradedLaunchInfo)."
+        $parsedConfigAfterLaunch = Get-Content -Path $richConfigPath -Raw | ConvertFrom-Json
+        Assert-True ($parsedConfigAfterLaunch.connections.Count -eq 2) "Expected 2 preserved connections after launching upgraded app."
+        Assert-True ($parsedConfigAfterLaunch.groups.Count -eq 2) "Expected 2 preserved groups after launching upgraded app."
+        Assert-True ($parsedConfigAfterLaunch.preferences.theme -eq 2 -and $parsedConfigAfterLaunch.preferences.minimizeAfterLaunch -eq $true) "Preferences were not preserved!"
+        Assert-True ((Get-FileHash -Path $richBackupPath -Algorithm SHA256).Hash -eq $richBackupHash) "RDC backup changed after launching upgraded app!"
+
+        # 10d. Verify upgraded installation can be repaired and uninstalled cleanly
+        $resSameVerRepair = Invoke-MsiStdUser -Arguments "/i `"$MsiPath`" REINSTALL=ALL REINSTALLMODE=vomus" -LogName "10c-same-version-repair.log"
+        Assert-MsiExitZero -Result $resSameVerRepair -Context "Repair after same-version upgrade failed"
+        Verify-InstalledPayloadHashes -Manifest $manifest -InstalledRoot $installDir
+        Assert-True ((Get-StartupRunValue) -ieq $expectedRun) "Startup lost during post-upgrade repair!"
+        Assert-True (Test-Path $desktopLnk -PathType Leaf) "Desktop shortcut lost during post-upgrade repair!"
+
+        $resSameVerUninst = Invoke-MsiStdUser -Arguments "/x `"$MsiPath`"" -LogName "10d-same-version-uninstall.log"
+        Assert-MsiExitZero -Result $resSameVerUninst -Context "Uninstall after same-version upgrade failed"
+        Assert-True (-not (Test-Path $installDir)) "Install folder remained after uninstalling upgraded installation!"
+        Assert-True (-not (Test-Path $startMenuLnk)) "Start Menu shortcut remained after uninstalling upgraded installation!"
+        Assert-True (-not (Test-Path $desktopLnk)) "Desktop shortcut remained after uninstalling upgraded installation!"
+        Assert-True ($null -eq (Get-StartupRunValue)) "Startup entry remained after uninstalling upgraded installation!"
+        Assert-True (@(Get-PerUserInstalledAppsEntries).Count -eq 0) "Installed Apps entry remained after uninstall!"
+        Assert-True (Test-Path $richConfigPath -PathType Leaf) "config.json deleted during post-upgrade uninstall!"
+        Assert-True ((Get-FileHash -Path $richBackupPath -Algorithm SHA256).Hash -eq $richBackupHash) "RDC backup modified/deleted during post-upgrade uninstall!"
+
+        Assert-True ((Get-RegistryTreeSnapshot $rdcRegPath) -eq $rdcSnapshotBeforeSameVer) "Windows RDC history changed during same-version upgrade lifecycle!"
+        Assert-True ((Get-CredentialManagerSnapshot) -eq $credSnapshotBefore) "Windows Credential Manager list changed during same-version upgrade lifecycle!"
+        Write-Host "  PASS: Post-upgrade repair, clean uninstall, RDC history integrity, and Credential Manager integrity all verified."
+
+        # =====================================================================
+        # 11. Real Same-Version Upgrade While RDPDeck.exe Is Actively Running
+        # =====================================================================
+        Write-Host "`n==> [Test 11] Testing real same-version upgrade while previous RDPDeck.exe is actively running..."
+        $richConfigJson | Set-Content -Path $richConfigPath -Encoding UTF8
+
+        $resPrevRunInst = Invoke-MsiStdUser -Arguments "/i `"$PreviousMsiPath`" INSTALL_DESKTOP_SHORTCUT=1 INSTALL_STARTUP=1" -LogName "11a-install-prev-for-running-upgrade.log"
+        Assert-MsiExitZero -Result $resPrevRunInst -Context "Previous v0.1.0 install for running-app test failed"
+
+        $runningPid = [RdpDeckStdUserRunner]::StartAppAndKeepRunning(
+            (Join-Path $installDir "RDPDeck.exe"),
+            $installDir,
+            $expectedNativeMachine,
+            3000)
+        Write-Host "  Started previous RDPDeck.exe natively as standard user (PID=$runningPid); confirming active before upgrade..."
+        Assert-True ($null -ne (Get-Process -Id $runningPid -ErrorAction SilentlyContinue)) "Previous RDPDeck.exe PID $runningPid was not alive when upgrade began!"
+
+        try {
+            $resRunningUpg = Invoke-MsiStdUser -Arguments "/i `"$MsiPath`" REBOOT=ReallySuppress" -LogName "11b-upgrade-while-running.log"
+            $stillAliveAfterUpg = $null -ne (Get-Process -Id $runningPid -ErrorAction SilentlyContinue)
+            Write-Host "  Running-app upgrade result: ExitCode=$($resRunningUpg.ExitCode), OldPidStillRunning=$stillAliveAfterUpg"
+
+            if (Test-Path $resRunningUpg.LogPath) {
+                $rmLines = @(Get-Content -Path $resRunningUpg.LogPath | Select-String -Pattern "RESTART MANAGER|Restart Manager|FilesInUse|InUse|still running|shut down|locked|3010|1603|MainEngineThread is returning" | Select-Object -First 25)
+                foreach ($line in $rmLines) {
+                    Write-Host "    [MSI-LOG] $($line.Line)"
+                }
+            }
+
+            Assert-True ($resRunningUpg.ExitCode -eq 0 -or $resRunningUpg.ExitCode -eq 3010) "Upgrade while RDPDeck.exe was running failed unexpectedly with exit code $($resRunningUpg.ExitCode)!"
+
+            if ($stillAliveAfterUpg) {
+                Stop-Process -Id $runningPid -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Milliseconds 500
+            }
+
+            if ($resRunningUpg.ExitCode -eq 0) {
+                Assert-True (-not $stillAliveAfterUpg) "MSI returned exit code 0 but old RDPDeck.exe PID $runningPid remained running!"
+                Verify-InstalledPayloadHashes -Manifest $manifest -InstalledRoot $installDir
+                $metaAfterRunUpg = Test-InstalledFeatureMetadata -InstalledRoot $installDir
+                Assert-True ($metaAfterRunUpg.HasCoreProperty -and $metaAfterRunUpg.HasEditorCheckBox) "Upgraded metadata missing after running-app upgrade!"
+                Write-Host "  PASS: Windows Installer Restart Manager closed running RDPDeck.exe cleanly (exit code 0, zero reboot needed) and replaced all files verbatim!"
+            }
+            else {
+                Write-Host "  OBSERVED: Windows Installer returned 3010 (ERROR_SUCCESS_REBOOT_REQUIRED) under silent /qn while RDPDeck.exe was running (file replacement deferred to reboot)."
+            }
+
+            Assert-True (@(Get-PerUserInstalledAppsEntries).Count -eq 1) "Expected 1 Installed Apps entry after running-app upgrade!"
+            Assert-True ((Get-StartupRunValue) -ieq $expectedRun) "Startup registration altered during running-app upgrade!"
+            Assert-True (Test-Path $desktopLnk -PathType Leaf) "Desktop shortcut lost during running-app upgrade!"
+            Assert-True ((Get-FileHash -Path $richBackupPath -Algorithm SHA256).Hash -eq $richBackupHash) "RDC backup altered during running-app upgrade!"
+            $parsedCfgRun = Get-Content -Path $richConfigPath -Raw | ConvertFrom-Json
+            Assert-True ($parsedCfgRun.connections.Count -eq 2 -and $parsedCfgRun.groups.Count -eq 2) "User config profiles/groups lost during running-app upgrade!"
+        }
+        finally {
+            $leftover = Get-Process -Id $runningPid -ErrorAction SilentlyContinue
+            if ($null -ne $leftover) {
+                Stop-Process -Id $runningPid -Force -ErrorAction SilentlyContinue
+            }
+            $resRunUninst = Invoke-MsiStdUser -Arguments "/x `"$MsiPath`" REBOOT=ReallySuppress" -LogName "11c-uninstall-after-running-upgrade.log"
+            if ($resRunUninst.ExitCode -eq 1605) {
+                $resRunUninst = Invoke-MsiStdUser -Arguments "/x `"$PreviousMsiPath`" REBOOT=ReallySuppress" -LogName "11c-uninstall-prev-fallback.log"
+            }
+            Assert-True ($resRunUninst.ExitCode -eq 0 -or $resRunUninst.ExitCode -eq 3010) "Cleanup uninstall after running-app upgrade failed with exit code $($resRunUninst.ExitCode)."
+        }
+        Write-Host "  PASS: Running-app upgrade verification and cleanup completed cleanly."
+    }
+
+    # =========================================================================
+    # 12. Post-Test Registry, Service, and Scheduled Task Integrity Audit
+    # =========================================================================
+    Write-Host "`n==> [Test 12] Auditing Windows RDC history, Services, Scheduled Tasks, and HKLM..."
     $rdcAfter = Get-RegistryTreeSnapshot $rdcRegPath
     Assert-True ($rdcAfter -eq $backupRdcBefore) "HKCU\Software\Microsoft\Terminal Server Client changed during MSI lifecycle!"
 
@@ -795,7 +1250,7 @@ try {
     Assert-True (-not (Test-Path "HKCU:\Software\RDPDeck\Installer")) "Installer metadata registry key was not cleaned up on uninstall!"
     Write-Host "  PASS: Zero unexpected changes to RDC history, Services, Scheduled Tasks, HKLM, or leftover installer keys."
 
-    Write-Host "`n=== ALL 10 INSTALLER VERIFICATION SUITES PASSED ON $Rid ==="
+    Write-Host "`n=== ALL INSTALLER VERIFICATION SUITES PASSED ON $Rid ==="
 }
 finally {
     # Restore runner state cleanly

@@ -24,23 +24,23 @@ on:
       reviewed_run_id:
         description: 'Reviewed CI run ID containing self-contained ZIPs'
         required: true
-        default: '48240233846'
+        default: '48484473198'
       x64_artifact_id:
         description: 'Exact reviewed x64 artifact ID'
         required: true
-        default: '16254318019'
+        default: '16371723821'
       arm64_artifact_id:
         description: 'Exact reviewed ARM64 artifact ID'
         required: true
-        default: '16254496884'
+        default: '16372056490'
       expected_x64_zip_sha256:
         description: 'Expected SHA-256 of RDPDeck-win-x64-self-contained.zip'
         required: true
-        default: '516df19369672b90cd07f909f69e05357cec4f35e4eccac500ddc771d71ee4f9'
+        default: '5e5e76d140777661429f4dad73ae1636ed69ec75870564a8ac8d3a249c8e3d57'
       expected_arm64_zip_sha256:
         description: 'Expected SHA-256 of RDPDeck-win-arm64-self-contained.zip'
         required: true
-        default: '02b6219104c033080ff60d98562192d21fbf3b659e6e236f3c9e7451bfe6e188'
+        default: '184273df2d9cee4f6f0cf748f3e9fd5e78937d2992068c361768c850b6f45a62'
 
 permissions:
   contents: read
@@ -54,11 +54,15 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: "1"
   DOTNET_NOLOGO: "1"
   INSTALLER_VERSION: ${{ inputs.version || '0.1.0' }}
-  REVIEWED_RUN_ID: ${{ inputs.reviewed_run_id || '48240233846' }}
-  X64_ARTIFACT_ID: ${{ inputs.x64_artifact_id || '16254318019' }}
-  ARM64_ARTIFACT_ID: ${{ inputs.arm64_artifact_id || '16254496884' }}
-  EXPECTED_X64_ZIP_SHA256: ${{ inputs.expected_x64_zip_sha256 || '516df19369672b90cd07f909f69e05357cec4f35e4eccac500ddc771d71ee4f9' }}
-  EXPECTED_ARM64_ZIP_SHA256: ${{ inputs.expected_arm64_zip_sha256 || '02b6219104c033080ff60d98562192d21fbf3b659e6e236f3c9e7451bfe6e188' }}
+  REVIEWED_RUN_ID: ${{ inputs.reviewed_run_id || '48484473198' }}
+  X64_ARTIFACT_ID: ${{ inputs.x64_artifact_id || '16371723821' }}
+  ARM64_ARTIFACT_ID: ${{ inputs.arm64_artifact_id || '16372056490' }}
+  EXPECTED_X64_ZIP_SHA256: ${{ inputs.expected_x64_zip_sha256 || '5e5e76d140777661429f4dad73ae1636ed69ec75870564a8ac8d3a249c8e3d57' }}
+  EXPECTED_ARM64_ZIP_SHA256: ${{ inputs.expected_arm64_zip_sha256 || '184273df2d9cee4f6f0cf748f3e9fd5e78937d2992068c361768c850b6f45a62' }}
+  PREVIOUS_MSI_RUN_ID: '48454871844'
+  PREVIOUS_MSI_ARTIFACT_ID: '16358078928'
+  EXPECTED_PREVIOUS_X64_MSI_SHA256: '458d0faa06cb5d1b71ad56796c2aba1b7f0779725fca284c75100e420280d3fa'
+  EXPECTED_PREVIOUS_ARM64_MSI_SHA256: '79a5c754a53b8c35ae003c36f5be897dd48f4d00e4183b506fd2aa8bfd7aa230'
 
 jobs:
   build-msi-x64:
@@ -83,7 +87,23 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Download exact reviewed win-x64 artifact (16254318019)
+      - name: Audit NuGet dependencies for security advisories (app + WiX installer)
+        shell: pwsh
+        run: |
+          $slnOut = dotnet list RDPDeck.sln package --vulnerable --include-transitive | Out-String
+          $slnCode = $LASTEXITCODE
+          Write-Host $slnOut
+          if ($slnCode -ne 0 -or $slnOut -match 'has the following vulnerable packages') {
+            throw "Dependency advisory audit failed for RDPDeck.sln (exit=$slnCode)!"
+          }
+          $wixOut = dotnet list installer/RDPDeck.Installer.wixproj package --vulnerable --include-transitive | Out-String
+          $wixCode = $LASTEXITCODE
+          Write-Host $wixOut
+          if ($wixCode -ne 0 -or $wixOut -match 'has the following vulnerable packages') {
+            throw "Dependency advisory audit failed for RDPDeck.Installer.wixproj (exit=$wixCode)!"
+          }
+
+      - name: Download exact reviewed win-x64 artifact (16371723821)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -142,7 +162,7 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Download exact reviewed win-arm64 artifact (16254496884)
+      - name: Download exact reviewed win-arm64 artifact (16372056490)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -192,18 +212,28 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Download built MSIs and exact reviewed x64 ZIP
+      - name: Download built MSIs, exact reviewed x64 ZIP, and previous v0.1.0 MSI (16358078928)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          New-Item -ItemType Directory -Path artifacts/verify, artifacts/reviewed-x64 -Force | Out-Null
+          New-Item -ItemType Directory -Path artifacts/verify, artifacts/reviewed-x64, artifacts/previous-msi -Force | Out-Null
           gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name staging-msi-x64 --dir artifacts/verify/x64
           gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name staging-msi-arm64 --dir artifacts/verify/arm64
           curl.exe -fsSL -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$env:X64_ARTIFACT_ID/zip" -o artifacts/reviewed-x64/artifact.zip
           if ($LASTEXITCODE -ne 0) { throw "Failed to download artifact $env:X64_ARTIFACT_ID" }
           Expand-Archive -Path artifacts/reviewed-x64/artifact.zip -DestinationPath artifacts/reviewed-x64 -Force
           Remove-Item artifacts/reviewed-x64/artifact.zip -Force
+
+          $prevMeta = gh api "repos/${{ github.repository }}/actions/artifacts/$env:PREVIOUS_MSI_ARTIFACT_ID" | ConvertFrom-Json
+          Write-Host "Previous MSI Artifact ID=$($prevMeta.id), RunID=$($prevMeta.workflow_run.id), HeadSHA=$($prevMeta.workflow_run.head_sha)"
+          if ([string]$prevMeta.workflow_run.id -ne $env:PREVIOUS_MSI_RUN_ID) {
+            throw "Previous MSI artifact $env:PREVIOUS_MSI_ARTIFACT_ID belongs to run $($prevMeta.workflow_run.id), expected $env:PREVIOUS_MSI_RUN_ID"
+          }
+          curl.exe -fsSL -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$env:PREVIOUS_MSI_ARTIFACT_ID/zip" -o artifacts/previous-msi/artifact.zip
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download previous MSI artifact $env:PREVIOUS_MSI_ARTIFACT_ID" }
+          Expand-Archive -Path artifacts/previous-msi/artifact.zip -DestinationPath artifacts/previous-msi -Force
+          Remove-Item artifacts/previous-msi/artifact.zip -Force
 
       - name: Configure Windows Server test VM for Windows 11 per-user MSI default
         shell: pwsh
@@ -242,7 +272,9 @@ jobs:
             -WrongArchMsiPath artifacts/verify/arm64/RDPDeck-win-arm64.msi `
             -PayloadManifestPath artifacts/verify/x64/payload-manifest-win-x64.json `
             -ReviewedPayloadZip artifacts/reviewed-x64/RDPDeck-win-x64-self-contained.zip `
-            -ExpectedZipSha256 $env:EXPECTED_X64_ZIP_SHA256
+            -ExpectedZipSha256 $env:EXPECTED_X64_ZIP_SHA256 `
+            -PreviousMsiPath artifacts/previous-msi/RDPDeck-win-x64.msi `
+            -ExpectedPreviousMsiSha256 $env:EXPECTED_PREVIOUS_X64_MSI_SHA256
 
       - name: Restore Windows Server DisableMSI policy
         if: always()
@@ -268,18 +300,28 @@ jobs:
         with:
           global-json-file: global.json
 
-      - name: Download built MSIs and exact reviewed ARM64 ZIP
+      - name: Download built MSIs, exact reviewed ARM64 ZIP, and previous v0.1.0 MSI (16358078928)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          New-Item -ItemType Directory -Path artifacts/verify, artifacts/reviewed-arm64 -Force | Out-Null
+          New-Item -ItemType Directory -Path artifacts/verify, artifacts/reviewed-arm64, artifacts/previous-msi -Force | Out-Null
           gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name staging-msi-x64 --dir artifacts/verify/x64
           gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name staging-msi-arm64 --dir artifacts/verify/arm64
           curl.exe -fsSL -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$env:ARM64_ARTIFACT_ID/zip" -o artifacts/reviewed-arm64/artifact.zip
           if ($LASTEXITCODE -ne 0) { throw "Failed to download artifact $env:ARM64_ARTIFACT_ID" }
           Expand-Archive -Path artifacts/reviewed-arm64/artifact.zip -DestinationPath artifacts/reviewed-arm64 -Force
           Remove-Item artifacts/reviewed-arm64/artifact.zip -Force
+
+          $prevMeta = gh api "repos/${{ github.repository }}/actions/artifacts/$env:PREVIOUS_MSI_ARTIFACT_ID" | ConvertFrom-Json
+          Write-Host "Previous MSI Artifact ID=$($prevMeta.id), RunID=$($prevMeta.workflow_run.id), HeadSHA=$($prevMeta.workflow_run.head_sha)"
+          if ([string]$prevMeta.workflow_run.id -ne $env:PREVIOUS_MSI_RUN_ID) {
+            throw "Previous MSI artifact $env:PREVIOUS_MSI_ARTIFACT_ID belongs to run $($prevMeta.workflow_run.id), expected $env:PREVIOUS_MSI_RUN_ID"
+          }
+          curl.exe -fsSL -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/$env:PREVIOUS_MSI_ARTIFACT_ID/zip" -o artifacts/previous-msi/artifact.zip
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download previous MSI artifact $env:PREVIOUS_MSI_ARTIFACT_ID" }
+          Expand-Archive -Path artifacts/previous-msi/artifact.zip -DestinationPath artifacts/previous-msi -Force
+          Remove-Item artifacts/previous-msi/artifact.zip -Force
 
       - name: Run full standard-user MSI verification suite on native Windows ARM64
         shell: pwsh
@@ -290,7 +332,9 @@ jobs:
             -WrongArchMsiPath artifacts/verify/x64/RDPDeck-win-x64.msi `
             -PayloadManifestPath artifacts/verify/arm64/payload-manifest-win-arm64.json `
             -ReviewedPayloadZip artifacts/reviewed-arm64/RDPDeck-win-arm64-self-contained.zip `
-            -ExpectedZipSha256 $env:EXPECTED_ARM64_ZIP_SHA256
+            -ExpectedZipSha256 $env:EXPECTED_ARM64_ZIP_SHA256 `
+            -PreviousMsiPath artifacts/previous-msi/RDPDeck-win-arm64.msi `
+            -ExpectedPreviousMsiSha256 $env:EXPECTED_PREVIOUS_ARM64_MSI_SHA256
 
   publish-verified-installers:
     name: Publish Verified MSI Installer Artifacts & SHA-256 Checksums

@@ -25,12 +25,12 @@ All self-contained ZIP and MSI packages bundle the application `LICENSE`, `THIRD
 
 ## Binary Provenance (`v0.1.0` MSI Packages)
 
-The `v0.1.0` MSI installers (`RDPDeck-win-x64.msi` and `RDPDeck-win-arm64.msi`) package the **exact, unmodified** self-contained application binaries produced and independently security-reviewed at commit `9dc0c09310dc7fa1adfb2558c5d64e7123028774` (CI run `48240233846`):
+The `v0.1.0` MSI installers (`RDPDeck-win-x64.msi` and `RDPDeck-win-arm64.msi`) package the **exact, unmodified** self-contained application binaries produced at commit `59034b6ae0a997e4f3a72e970f3ccbd75a7b724e` (CI run `48484473198`), which includes the client-side credential prompting setting and updated RDC history deletion confirmation text:
 
-- **x64 source artifact:** `16254318019` — `RDPDeck-win-x64-self-contained.zip` (407 files, SHA-256 `516df19369672b90cd07f909f69e05357cec4f35e4eccac500ddc771d71ee4f9`)
-- **ARM64 source artifact:** `16254496884` — `RDPDeck-win-arm64-self-contained.zip` (406 files, SHA-256 `02b6219104c033080ff60d98562192d21fbf3b659e6e236f3c9e7451bfe6e188`)
+- **x64 source artifact:** `16371723821` — `RDPDeck-win-x64-self-contained.zip` (SHA-256 `5e5e76d140777661429f4dad73ae1636ed69ec75870564a8ac8d3a249c8e3d57`)
+- **ARM64 source artifact:** `16372056490` — `RDPDeck-win-arm64-self-contained.zip` (SHA-256 `184273df2d9cee4f6f0cf748f3e9fd5e78937d2992068c361768c850b6f45a62`)
 
-`scripts/build-installer.ps1` verifies the exact input ZIP SHA-256 and PE architectures before harvesting the payload, and `scripts/test-installer.ps1` verifies every installed file's SHA-256 hash verbatim against the source ZIP manifest on both `windows-latest` (x64) and `windows-11-arm` (native ARM64). Application source under `src/` is isolated from `installer/` and is not rebuilt when packaging `v0.1.0` MSIs.
+`scripts/build-installer.ps1` verifies the exact input ZIP SHA-256 and PE architectures before harvesting the payload, and `scripts/test-installer.ps1` verifies every installed file's SHA-256 hash verbatim against the source ZIP manifest on both `windows-latest` (x64) and `windows-11-arm` (native ARM64), including a real same-version in-place upgrade from the earlier verified `v0.1.0` MSI (`48454871844`, artifact `16358078928`) via `<MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" />`. Application source under `src/` is isolated from `installer/` and is not rebuilt when packaging `v0.1.0` MSIs.
 
 ## Installer Architecture & Security Properties
 
