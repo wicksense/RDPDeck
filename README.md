@@ -49,22 +49,53 @@
 
 RDPDeck is built from a single C# / WPF codebase targeting `.NET 10` (LTS) with zero third-party runtime packages. Separate architecture-specific release packages are published for `win-x64` and `win-arm64`, ensuring the `RDPDeck.exe` application host and all native runtime components match the target CPU architecture. Architecture verification scripts (`scripts/verify-arch.py` and `scripts/Verify-Architecture.ps1`) inspect PE headers and CLR metadata to verify that every native/ReadyToRun binary matches the target architecture while accurately distinguishing architecture-neutral managed (`ILOnly`) assemblies.
 
-## Portable Deployment
+## Installation & Deployment
 
-No installer or administrator privileges are required.
+RDPDeck is distributed in two formats for Windows 11 (**x64** and **native ARM64**). Neither format requires administrator privileges, and both are completely offline.
 
-1. Download the ZIP archive for your architecture:
-   - **Framework-dependent** (smaller; requires [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) matching your CPU architecture):
-     - `RDPDeck-win-x64.zip`
-     - `RDPDeck-win-arm64.zip`
-   - **Self-contained** (includes the .NET 10 Desktop Runtime; no separate runtime install needed):
-     - `RDPDeck-win-x64-self-contained.zip`
-     - `RDPDeck-win-arm64-self-contained.zip`
+### Choosing a Package
+
+| Package | Runtime Included | Best For |
+| :--- | :--- | :--- |
+| **`RDPDeck-win-x64.msi`** / **`RDPDeck-win-arm64.msi`** | Yes (.NET 10 Desktop Runtime) | Most users — per-user Windows installer with Start Menu shortcut, optional Desktop shortcut, optional sign-in startup, Windows Installed Apps integration, and in-place upgrades |
+| **`RDPDeck-win-x64-self-contained.zip`** / **`RDPDeck-win-arm64-self-contained.zip`** | Yes (.NET 10 Desktop Runtime) | Portable use (USB drives, custom folders, multiple side-by-side copies) without installing |
+| **`RDPDeck-win-x64.zip`** / **`RDPDeck-win-arm64.zip`** | No (requires matching [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0)) | Smallest portable download when the .NET 10 Desktop Runtime is already installed |
+
+### Option 1: Windows MSI Installer (Recommended)
+
+1. Download the native MSI matching your Windows 11 architecture:
+   - `RDPDeck-win-x64.msi` (Windows 11 x64)
+   - `RDPDeck-win-arm64.msi` (Windows 11 ARM64)
+2. Verify the SHA-256 checksum against `SHA256SUMS-installers.txt`:
+   ```powershell
+   Get-FileHash .\RDPDeck-win-arm64.msi -Algorithm SHA256
+   ```
+3. Run the MSI as a standard user — **no UAC elevation or administrator privileges are required**:
+   - Installs per-user by default to `%LOCALAPPDATA%\Programs\RDPDeck\`.
+   - Creates a **Start Menu** shortcut; **Desktop shortcut** and **Launch at Windows sign-in** are optional and **disabled by default**.
+   - Offers an optional **Launch RDPDeck** checkbox on completion.
+   - Registers under **Windows Settings → Apps → Installed apps** for the current user and supports standard upgrades and uninstall.
+   - Refuses wrong-architecture installation, including accidental installation of the x64 MSI on Windows 11 ARM64.
+   - **Data & portable preservation:** Existing configuration and local RDC history backups under `%LOCALAPPDATA%\RDPDeck\` are always preserved across installs, repairs, upgrades, and uninstalls. Windows RDC history, saved credentials, certificates, and existing portable copies (including any portable copy's sign-in startup entry) are never silently overwritten or removed.
+   - **Silent / automated deployment (optional):**
+     ```powershell
+     # Default per-user silent install
+     msiexec /i RDPDeck-win-x64.msi /qn
+
+     # Optional desktop shortcut, sign-in startup, or custom per-user folder
+     msiexec /i RDPDeck-win-x64.msi /qn INSTALL_DESKTOP_SHORTCUT=1 INSTALL_STARTUP=1 INSTALLFOLDER="%LOCALAPPDATA%\Programs\RDPDeck"
+     ```
+
+### Option 2: Portable ZIP Deployment
+
+1. Download your chosen ZIP archive (`self-contained` or `framework-dependent`) for `win-x64` or `win-arm64`.
 2. Verify the package checksum against `SHA256SUMS*.txt`:
    ```powershell
    Get-FileHash .\RDPDeck-win-arm64-self-contained.zip -Algorithm SHA256
    ```
-3. Extract the ZIP to any writable folder (for example, `%LOCALAPPDATA%\Programs\RDPDeck`) and run `RDPDeck.exe`.
+3. Extract the ZIP to any writable folder and run `RDPDeck.exe`.
+
+See [docs/RELEASE.md](docs/RELEASE.md) for full release packaging, binary provenance, installer architecture, and upgrade details.
 
 ## Development, Build & Test Instructions
 
@@ -101,6 +132,13 @@ dotnet test tests/RDPDeck.Windows.Tests/RDPDeck.Windows.Tests.csproj -c Release
 
 # Package native portable ZIPs, verify PE architectures, and generate SHA-256 checksums
 .\scripts\build-packages.ps1 -Rid win-x64   # or -Rid win-arm64, or -Rid all
+
+# Build native per-user MSI installer from an existing self-contained ZIP (WiX Toolset v5.0.2, MS-RL)
+.\scripts\build-installer.ps1 `
+  -Rid win-x64 `
+  -PayloadZip artifacts\packages\RDPDeck-win-x64-self-contained.zip `
+  -Version 0.1.0 `
+  -OutputDir artifacts\installers
 
 # Optional (dev-only): regenerate high-DPI PNG screenshots using fictional synthetic data
 dotnet run --project tools/RDPDeck.ScreenshotGenerator/RDPDeck.ScreenshotGenerator.csproj -c Release -- --output artifacts/screenshots --dpi-scale 2.0

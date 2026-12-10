@@ -75,3 +75,18 @@ Automated unit tests (`RDPDeck.Core.Tests`) verify core logic on Linux and Windo
 
 - [ ] Run RDPDeck with network monitoring (e.g., Resource Monitor → Network or Sysinternals ProcMon) while browsing, searching, refreshing RDC history, importing/exporting local configs, and editing connections; verify `RDPDeck.exe` generates **zero** autonomous outbound or listening network activity.
 - [ ] Separately test selecting an `.rdp` or JSON file on a UNC network share (`\\server\share\...`) and confirm any SMB file-share activity is attributable solely to the user-selected UNC path.
+
+---
+
+## 10. Windows MSI Installer Interactive Validation (Physical Windows 11 x64 & ARM64)
+
+Automated CI executes silent (`/qn`) standard-user install, native app launch, repair, `0.1.0 → 0.1.1` MajorUpgrade, startup-ownership transitions, wrong-architecture refusal, invalid-path refusal, and uninstall on `windows-latest` (Windows Server 2025 x64, with ephemeral `DisableMSI=0` to match Windows 11 Client default) and `windows-11-arm` (native Windows 11 ARM64, zero policy adjustment). Perform the following interactive checks on physical Windows 11 x64 and ARM64 devices:
+
+- [ ] **No UAC prompt (standard user account):** Double-click `RDPDeck-win-x64.msi` (on Windows 11 x64) and `RDPDeck-win-arm64.msi` (on Windows 11 ARM64) as a non-administrator standard user; confirm no UAC elevation prompt appears.
+- [ ] **Interactive wizard UI:** Step through Welcome → License Agreement (verify MIT License and runtime notice text render legibly in the scrollable RTF box and Next stays disabled until accepted) → Install Directory & Options (verify default `%LOCALAPPDATA%\Programs\RDPDeck\`, Browse dialog works, both Desktop shortcut and Sign-in startup checkboxes are unchecked by default, and the data-preservation notice is legible) → Verify Ready → Progress → Exit Dialog.
+- [ ] **Optional launch after installation:** Leave **Launch RDPDeck** checked on the Exit dialog, click **Finish**, and confirm RDPDeck opens normally (verify in Task Manager Details → Architecture that it runs as `ARM64` on ARM64 and `x64` on x64).
+- [ ] **Portable startup coexistence in UI:** With an existing portable copy's `HKCU\...\Run\RDPDeck` entry present, open the installer wizard and confirm the Sign-in startup checkbox is disabled with the portable-copy preservation notice visible.
+- [ ] **Windows Installed Apps UI:** Open **Windows Settings → Apps → Installed apps**, confirm **RDPDeck** appears with version `0.1.0`, publisher `RDPDeck Contributors`, and the RDPDeck icon, and test uninstalling directly from Installed apps.
+- [ ] **Interactive wrong-architecture dialog (ARM64):** Double-click `RDPDeck-win-x64.msi` on a physical Windows 11 ARM64 PC and confirm the installer refuses immediately with a clear processor-architecture error dialog before writing any files.
+- [ ] **Invalid path dialog (without `uica.dll`):** Enter a non-existent drive (`Q:\BadPath`) or UNC path (`\\server\share\RDPDeck`) in the folder field and click **Next**; confirm Windows Installer displays an error dialog and prevents proceeding.
+
